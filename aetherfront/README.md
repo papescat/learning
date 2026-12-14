@@ -1,0 +1,52 @@
+# AETHERFRONT: WebAR Tabletop Card Game
+
+AETHERFRONT is a multi-marker WebAR card game built with **A-Frame 1.6.0** and **AR.js 3.4.x** (`aframe-ar.js`). AR.js tracks markers with ARToolKit compiled to WebAssembly, using `4x4_BCH_13_9_3` barcode markers. It runs in iOS Safari and mobile Chrome, needs no build step and no marker training, and works from any static HTTPS host.
+
+```
+aetherfront/
+├── index.html    ← the AR game (camera, 24 tracked cards, HUD, synergy loop)
+├── markers.html  ← printable sheet: 24 poker-size cards with markers 0–23 + 2" calibration bar
+├── deck.js       ← shared card roster + the 4x4_BCH_13_9_3 marker encoder
+└── README.md
+```
+
+## 3-step deploy and test
+
+### 1. Print the cards
+Open `markers.html` in a desktop browser. Pick **US Letter** or **A4**, click **Print 24 cards**, and print at **100% / Actual size** with "Fit to page" turned off. You get 4 sheets of 6 cards.
+
+Measure the **2-inch calibration bar** on any sheet. If it isn't exactly 2.00 in (50.8 mm), your printer scaled the page; fix the print settings and print again. Cut along the dashed lines; each card is 2.5 × 3.5 in. Matte paper or card stock tracks best.
+
+### 2. Deploy the folder over HTTPS (camera access requires it)
+Pick one:
+- **Netlify Drop:** go to <https://app.netlify.com/drop> and drag the whole `aetherfront/` folder onto the page. You get an `https://…netlify.app` URL in a few seconds.
+- **GitHub Pages:** push this repo, then open **Settings → Pages → Build and deployment → Deploy from a branch**, choose the branch and `/ (root)`, and save. The game will be at `https://<user>.github.io/<repo>/aetherfront/`.
+- **Vercel:** run `npx vercel deploy aetherfront --prod`, or import the repo and set the root directory to `aetherfront`.
+
+### 3. Play on iOS Safari (or Chrome on Android)
+Open the HTTPS URL on the phone and tap **Allow** when Safari asks for the camera. If a "Start camera" button appears, tap it. Lay cards flat on a well-lit table and point the camera at them from about 30–60 cm.
+- Each card is replaced by a 3D card face, and a hologram rises above it.
+- Put two cards edge to edge. An energy beam connects them, and **⚡ +2/+2 SYNERGY ACTIVE** appears at the top.
+- Use the HUD buttons: **3D Card Replace**, **3D Models**, **Shuffle & Rebind Deck**, and **Hero Level-Up**.
+
+> If the camera does not start on iOS, check **Settings → Safari → Camera → Ask/Allow**, and make sure the URL starts with `https://`. A `file://` or plain `http://` URL cannot use the camera.
+
+## Gameplay reference
+
+| Role | Hologram | Example cards |
+|---|---|---|
+| Hero | Gold faceted octahedron + floating crown ring | Kaelen, Sunsmith (#0) |
+| Landmark | Violet crystal obelisk on a pedestal | Arcane Spire (#1) |
+| Unit | Cyan dodecahedron with flapping low-poly wings | Skyclaw Griffin (#2) |
+| Spell | Magenta torus-knot energy core | Aether Bolt (#3) |
+
+- **Synergy:** every 150 ms the game measures world-space distances between tracked cards. Two cards whose centers are closer than 2.6 marker widths (adjacent cards are about 1.75 apart) link with a beam, and both get +2/+2. Buffed stats turn green on the card face.
+- **Shuffle & Rebind Deck:** randomly reassigns all 24 card identities across marker IDs. Every card currently on the table is guaranteed to get a new identity, along with a new texture and hologram.
+- **Hero Level-Up:** raises the hero level (LV 1 to LV 6, then back to 1). Each level adds +1 ATK and +2 HP, redraws the hero card faces live, and scales hero holograms by 16%.
+
+## Technical notes
+- **Marker geometry:** AR.js defaults to `patternRatio: 0.5` (set explicitly in `index.html`). The printed black border is therefore 25% of the marker width on each side, and the 4×4 grid fills the middle 50%. The marker is 1/1.75 of the card width, so the `1.75 × 2.45` AR plane exactly covers the physical card.
+- **BCH codes:** `deck.js` encodes IDs with the real ARToolKit `AR_MATRIX_CODE_4x4_BCH_13_9_3` scheme rather than ArUco. That scheme is a BCH(15,11) code shortened to 13 bits with generator x⁴+x+1. The top-left and bottom-left corners are black, the bottom-right corner is white, and the other 13 cells are read row by row. The encoder was checked against the decoder logic in ARToolKit5's `arPattGetID.c` for all 512 IDs in all 4 rotations.
+- **Smoothing attributes:** the spec's `smoothCount` / `smoothTolerance` / `smoothThreshold` are written as `smooth-count`, `smooth-tolerance` and `smooth-threshold`. Those are the names the `a-marker` primitive maps. HTML lowercases attribute names, so the camelCase spelling would be silently ignored.
+- **iOS video:** a small script runs before AR.js loads. It forces `muted`, `playsinline`, `webkit-playsinline` and `autoplay`, both as attributes and as DOM properties, on any `<video>` before `play()` is called. It also resumes the camera after tab switches and shows a tap-to-start gate if autoplay is refused.
+- **Pinning AR.js:** `index.html` loads AR.js from `raw.githack.com/…/master` as specified. For a long-lived production deployment, pin a release instead, for example `https://cdn.jsdelivr.net/gh/AR-js-org/AR.js@3.4.8/aframe/build/aframe-ar.js`, so an upstream change can't break the game.

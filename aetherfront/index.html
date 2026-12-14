@@ -1,0 +1,1005 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="theme-color" content="#05060d">
+  <title>AETHERFRONT – WebAR Tabletop</title>
+
+  <!--
+    iOS Safari camera hardening. Runs BEFORE AR.js so it covers the <video> AR.js creates.
+    AR.js only calls setAttribute('muted', ''), which does not set the .muted property on a
+    script-created element, so we also force the properties before every play().
+  -->
+  <script>
+    (function () {
+      'use strict';
+      function harden(v) {
+        if (!v || v.tagName !== 'VIDEO') return v;
+        v.muted = true;
+        v.defaultMuted = true;
+        v.playsInline = true;
+        v.autoplay = true;
+        v.setAttribute('muted', '');
+        v.setAttribute('playsinline', '');
+        v.setAttribute('webkit-playsinline', '');
+        v.setAttribute('autoplay', '');
+        v.disablePictureInPicture = true;
+        v.controls = false;
+        return v;
+      }
+      window.__aetherHardenVideo = harden;
+
+      // 1) Patch play() so the attributes/properties are set before playback starts.
+      var origPlay = HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play = function () {
+        harden(this);
+        var p = origPlay.apply(this, arguments);
+        if (p && typeof p.catch === 'function') {
+          var self = this;
+          p.catch(function (err) {
+            // Autoplay refused (rare for camera streams): ask for a tap.
+            window.dispatchEvent(new CustomEvent('aether:needs-tap', { detail: { video: self, error: err } }));
+          });
+        }
+        return p;
+      };
+
+      // 2) Catch any <video> the moment it is attached to the DOM.
+      new MutationObserver(function (records) {
+        records.forEach(function (r) {
+          r.addedNodes.forEach(function (n) {
+            if (n.nodeType !== 1) return;
+            if (n.tagName === 'VIDEO') harden(n);
+            else if (n.querySelectorAll) n.querySelectorAll('video').forEach(harden);
+          });
+        });
+      }).observe(document.documentElement, { childList: true, subtree: true });
+    })();
+  </script>
+
+  <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
+  <script src="https://raw.githack.com/AR-js-org/AR.js/master/aframe/build/aframe-ar.js"></script>
+  <script src="deck.js"></script>
+
+  <style>
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; background: #000;
+      overscroll-behavior: none;
+      -webkit-user-select: none; user-select: none;
+      -webkit-touch-callout: none;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    /* ---------------- HUD ---------------- */
+    #hud {
+      position: fixed; inset: 0; z-index: 1000;
+      pointer-events: none;
+      display: flex; flex-direction: column; justify-content: space-between;
+      color: #eef3ff;
+    }
+    .hud-top {
+      padding: calc(10px + env(safe-area-inset-top)) calc(12px + env(safe-area-inset-right)) 10px calc(12px + env(safe-area-inset-left));
+      background: linear-gradient(to bottom, rgba(5,6,13,.85), rgba(5,6,13,.45) 70%, rgba(5,6,13,0));
+      display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center;
+    }
+    .brand-row { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; justify-content: center; }
+    .brand {
+      font-weight: 900; letter-spacing: .32em; font-size: 15px;
+      background: linear-gradient(90deg, #ffe28a, #ffc531 40%, #22d3ee 70%, #f43fd0);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    #power { font-size: 12px; letter-spacing: .06em; color: #c6d0ee; font-variant-numeric: tabular-nums; }
+    #status { font-size: 13px; color: #d9e1f7; min-height: 1.2em; max-width: 92vw; }
+    #synergy {
+      font-weight: 800; font-size: 15px; letter-spacing: .08em;
+      padding: 7px 14px; border-radius: 999px;
+      color: #071018; background: linear-gradient(90deg, #7df9ff, #b8ffda);
+      box-shadow: 0 0 18px rgba(125,249,255,.75), 0 0 2px #fff inset;
+      animation: pulse 1.1s ease-in-out infinite;
+    }
+    #synergy[hidden] { display: none; }
+    @keyframes pulse { 50% { transform: scale(1.05); box-shadow: 0 0 30px rgba(125,249,255,.95), 0 0 2px #fff inset; } }
+
+    .hud-bottom {
+      padding: 12px calc(10px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left));
+      background: linear-gradient(to top, rgba(5,6,13,.88), rgba(5,6,13,.5) 70%, rgba(5,6,13,0));
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+    }
+    @media (min-width: 720px) { .hud-bottom { grid-template-columns: repeat(4, minmax(0, 220px)); justify-content: center; } }
+    .hud-bottom button {
+      pointer-events: auto;
+      min-height: 48px; padding: 8px 10px;
+      font: 700 13px/1.15 inherit; font-family: inherit; letter-spacing: .02em;
+      color: #eef3ff; background: rgba(22,28,48,.82);
+      border: 1px solid rgba(125,249,255,.35); border-radius: 12px;
+      -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+      box-shadow: 0 2px 12px rgba(0,0,0,.4);
+      cursor: pointer; touch-action: manipulation;
+      transition: transform .08s ease, background .2s ease, border-color .2s ease;
+    }
+    .hud-bottom button:active { transform: scale(.96); }
+    .hud-bottom button[aria-pressed="false"] { color: #8d97b5; border-color: rgba(255,255,255,.15); background: rgba(14,16,26,.8); }
+    #btnLevel { border-color: rgba(255,197,49,.6); }
+    #btnShuffle { border-color: rgba(244,63,208,.55); }
+
+    #toast {
+      position: fixed; left: 50%; bottom: calc(140px + env(safe-area-inset-bottom));
+      transform: translate(-50%, 12px); opacity: 0;
+      padding: 9px 16px; border-radius: 10px; max-width: 86vw; text-align: center;
+      background: rgba(10,12,22,.9); border: 1px solid rgba(255,255,255,.15);
+      font-size: 13px; color: #fff; pointer-events: none; z-index: 1001;
+      transition: opacity .25s ease, transform .25s ease;
+    }
+    #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+    /* Blocking notices: camera tap gate / errors */
+    .notice {
+      position: fixed; inset: 0; z-index: 2000;
+      display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 14px;
+      padding: calc(24px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));
+      background: rgba(5,6,13,.92); color: #eef3ff; text-align: center; font-size: 15px; line-height: 1.45;
+    }
+    .notice[hidden] { display: none; }
+    .notice h2 { margin: 0; font-size: 20px; letter-spacing: .12em; color: #ffc531; }
+    .notice button {
+      font: 700 16px inherit; font-family: inherit; padding: 14px 26px; border-radius: 14px; border: 0;
+      background: linear-gradient(90deg, #ffc531, #ffe28a); color: #111; cursor: pointer;
+    }
+    .notice a { color: #7df9ff; }
+    /* AR.js error popup target */
+    #arjs-error:empty { display: none; }
+    #arjs-error {
+      position: fixed; left: 12px; right: 12px; top: 40%; z-index: 2100; padding: 14px;
+      background: rgba(60,0,20,.92); color: #fff; border-radius: 12px; text-align: center; font-size: 14px;
+    }
+  </style>
+</head>
+<body>
+  <!-- ================= HUD ================= -->
+  <div id="hud">
+    <header class="hud-top">
+      <div class="brand-row">
+        <span class="brand">AETHERFRONT</span>
+        <span id="power">Arena Power 0 · Hero LV 1</span>
+      </div>
+      <div id="status">Starting camera…</div>
+      <div id="synergy" role="status" aria-live="polite" hidden>⚡ +2/+2 SYNERGY ACTIVE</div>
+    </header>
+    <nav class="hud-bottom" aria-label="Game controls">
+      <button id="btnCards" type="button" aria-pressed="true">3D Card Replace: ON</button>
+      <button id="btnModels" type="button" aria-pressed="true">3D Models: ON</button>
+      <button id="btnShuffle" type="button">Shuffle &amp; Rebind Deck</button>
+      <button id="btnLevel" type="button">Hero Level-Up</button>
+    </nav>
+  </div>
+  <div id="toast" role="status" aria-live="polite"></div>
+
+  <div id="gate" class="notice" hidden>
+    <h2>AETHERFRONT</h2>
+    <div>Tap to start the camera and summon your cards.</div>
+    <button id="gateBtn" type="button">Start camera</button>
+  </div>
+  <div id="fatal" class="notice" hidden></div>
+  <div id="arjs-error"></div>
+
+  <script>
+    // Hard requirement: getUserMedia only exists in a secure context (HTTPS or localhost).
+    (function () {
+      var bad = !window.isSecureContext ? 'This page must be served over <b>HTTPS</b> for camera access.<br>Deploy it to Netlify, Vercel or GitHub Pages (see README).'
+        : (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) ? 'This browser does not expose a camera API. Use iOS Safari 15+ or Chrome.'
+        : null;
+      if (bad) {
+        var f = document.getElementById('fatal');
+        f.innerHTML = '<h2>CAMERA UNAVAILABLE</h2><div>' + bad + '</div>';
+        f.hidden = false;
+      }
+    })();
+  </script>
+
+  <!-- ================= GAME LOGIC ================= -->
+  <script>
+  (function () {
+    'use strict';
+    var D = window.AETHER_DATA;
+    var ROLES = D.ROLES, DECK = D.DECK, N = D.MARKER_COUNT;
+
+    var SYNERGY_DISTANCE = 2.6;   // world units (1 unit = marker width); a link forms below this
+    var SYNERGY_RELEASE = SYNERGY_DISTANCE * 1.1; // an existing link only breaks above this (anti-flicker)
+    var PROXIMITY_MS = 150;
+    var MAX_HERO_LEVEL = 6;
+    var TEX_W = 512, TEX_H = 716; // 1 : 1.4
+
+    var state = {
+      showCards: true,
+      showModels: true,
+      heroLevel: 1,
+      binding: [],                 // markerId -> deck index
+      records: new Map(),          // markerId -> per-marker record
+      active: new Map(),           // markerId -> THREE.Object3D (currently tracked)
+      links: [],                   // [[idA, idB], ...] synergy pairs
+      buffed: new Set()            // markerIds receiving +2/+2
+    };
+    for (var i = 0; i < N; i++) state.binding.push(i);
+
+    // ------------------------------------------------------------------
+    // Card stats
+    // ------------------------------------------------------------------
+    function cardFor(markerId) { return DECK[state.binding[markerId]]; }
+    function statsFor(markerId) {
+      var c = cardFor(markerId);
+      var lv = c.role === 'HERO' ? state.heroLevel - 1 : 0;
+      var buff = state.buffed.has(markerId) ? 2 : 0;
+      return { atk: c.atk + lv + buff, hp: c.hp + lv * 2 + buff, buff: buff > 0 };
+    }
+
+    // ------------------------------------------------------------------
+    // Card face texture (512 x 716 canvas)
+    // ------------------------------------------------------------------
+    function roundRect(ctx, x, y, w, h, r) {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    }
+    function fitFont(ctx, text, weight, size, maxW) {
+      var s = size;
+      do { ctx.font = weight + ' ' + s + 'px -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif'; s -= 2; }
+      while (ctx.measureText(text).width > maxW && s > 12);
+    }
+    function wrapText(ctx, text, x, y, maxW, lh) {
+      var words = text.split(' '), line = '';
+      for (var i = 0; i < words.length; i++) {
+        var test = line ? line + ' ' + words[i] : words[i];
+        if (ctx.measureText(test).width > maxW && line) { ctx.fillText(line, x, y); line = words[i]; y += lh; }
+        else line = test;
+      }
+      if (line) ctx.fillText(line, x, y);
+    }
+
+    function drawCard(ctx, markerId) {
+      var c = cardFor(markerId), R = ROLES[c.role], st = statsFor(markerId);
+      var W = TEX_W, H = TEX_H;
+      ctx.save();
+      ctx.clearRect(0, 0, W, H);
+
+      // --- Beveled outer frame
+      var g = ctx.createLinearGradient(0, 0, W, H);
+      g.addColorStop(0, R.glow); g.addColorStop(0.35, R.color); g.addColorStop(0.7, R.dark); g.addColorStop(1, R.color);
+      roundRect(ctx, 0, 0, W, H, 34); ctx.fillStyle = g; ctx.fill();
+      // bevel highlight (top-left) and shadow (bottom-right)
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = 'rgba(255,255,255,.55)';
+      ctx.beginPath(); ctx.moveTo(10, H - 40); ctx.lineTo(10, 40); ctx.quadraticCurveTo(10, 10, 40, 10); ctx.lineTo(W - 40, 10); ctx.stroke();
+      ctx.strokeStyle = 'rgba(0,0,0,.45)';
+      ctx.beginPath(); ctx.moveTo(W - 10, 40); ctx.lineTo(W - 10, H - 40); ctx.quadraticCurveTo(W - 10, H - 10, W - 40, H - 10); ctx.lineTo(40, H - 10); ctx.stroke();
+
+      // --- Inner panel
+      var pg = ctx.createLinearGradient(0, 20, 0, H - 20);
+      pg.addColorStop(0, '#0d1226'); pg.addColorStop(1, '#070912');
+      roundRect(ctx, 22, 22, W - 44, H - 44, 24); ctx.fillStyle = pg; ctx.fill();
+      ctx.lineWidth = 3; ctx.strokeStyle = R.color; ctx.stroke();
+      roundRect(ctx, 30, 30, W - 60, H - 60, 18); ctx.lineWidth = 1; ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.stroke();
+
+      // --- Role badge (pill, top-right)
+      ctx.font = '800 20px -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+      var badge = R.glyph + ' ' + R.label + (c.role === 'HERO' ? ' · LV ' + state.heroLevel : '');
+      var bw = ctx.measureText(badge).width + 30, bx = W - 44 - bw, by = 52;
+      roundRect(ctx, bx, by, bw, 40, 20);
+      var bg = ctx.createLinearGradient(bx, by, bx, by + 40);
+      bg.addColorStop(0, R.glow); bg.addColorStop(1, R.color);
+      ctx.fillStyle = bg; ctx.fill();
+      ctx.lineWidth = 2; ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.stroke();
+      ctx.fillStyle = '#0a0a12'; ctx.textAlign = 'center';
+      ctx.fillText(badge, bx + bw / 2, by + 28);
+
+      // --- Name + title
+      var nameMaxW = bx - 46 - 14;
+      ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
+      ctx.shadowColor = R.color; ctx.shadowBlur = 14;
+      ctx.fillStyle = '#ffffff';
+      fitFont(ctx, c.name, '800', 46, nameMaxW);
+      ctx.fillText(c.name, 46, 86);
+      ctx.shadowBlur = 0;
+      ctx.fillStyle = R.glow;
+      fitFont(ctx, c.title, '600', 27, W - 96);
+      ctx.fillText(c.title, 48, 122);
+
+      // --- Holographic arena window
+      var ax = 40, ay = 146, aw = W - 80, ah = 318;
+      ctx.save();
+      roundRect(ctx, ax, ay, aw, ah, 16); ctx.clip();
+      var rg = ctx.createRadialGradient(W / 2, ay + ah * 0.55, 10, W / 2, ay + ah * 0.55, aw * 0.75);
+      rg.addColorStop(0, R.dark); rg.addColorStop(1, '#03040a');
+      ctx.fillStyle = rg; ctx.fillRect(ax, ay, aw, ah);
+      // perspective floor grid
+      var vx = W / 2, vy = ay + ah * 0.34, floorTop = vy + 4, floorBot = ay + ah;
+      ctx.strokeStyle = R.color; ctx.lineWidth = 1.6;
+      for (var k = -10; k <= 10; k++) {
+        ctx.globalAlpha = 0.55 - Math.abs(k) * 0.035;
+        ctx.beginPath(); ctx.moveTo(vx, vy); ctx.lineTo(vx + k * 70, floorBot); ctx.stroke();
+      }
+      for (var r = 1; r <= 9; r++) {
+        var t = Math.pow(r / 9, 2.1);
+        var yy = floorTop + (floorBot - floorTop) * t;
+        ctx.globalAlpha = 0.15 + 0.5 * t;
+        ctx.beginPath(); ctx.moveTo(ax, yy); ctx.lineTo(ax + aw, yy); ctx.stroke();
+      }
+      // horizon glow
+      ctx.globalAlpha = 1;
+      var hg = ctx.createLinearGradient(0, vy - 30, 0, vy + 30);
+      hg.addColorStop(0, 'rgba(0,0,0,0)'); hg.addColorStop(0.5, R.glow); hg.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.globalAlpha = 0.35; ctx.fillStyle = hg; ctx.fillRect(ax, vy - 30, aw, 60);
+      // central emblem
+      ctx.globalAlpha = 1;
+      ctx.shadowColor = R.color; ctx.shadowBlur = 36;
+      ctx.fillStyle = R.glow; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '900 150px -apple-system, "Segoe UI Symbol", "Apple Symbols", sans-serif';
+      ctx.fillText(R.glyph, W / 2, ay + ah * 0.56);
+      ctx.shadowBlur = 0;
+      // scanlines + diagonal holo sheen
+      ctx.globalAlpha = 0.08; ctx.fillStyle = '#fff';
+      for (var s = ay; s < ay + ah; s += 4) ctx.fillRect(ax, s, aw, 1);
+      ctx.globalAlpha = 0.18;
+      var sh = ctx.createLinearGradient(ax, ay, ax + aw, ay + ah);
+      sh.addColorStop(0.0, 'rgba(255,255,255,0)'); sh.addColorStop(0.42, 'rgba(255,255,255,0)');
+      sh.addColorStop(0.5, 'rgba(255,255,255,.9)'); sh.addColorStop(0.58, 'rgba(255,255,255,0)');
+      ctx.fillStyle = sh; ctx.fillRect(ax, ay, aw, ah);
+      ctx.restore();
+      roundRect(ctx, ax, ay, aw, ah, 16); ctx.lineWidth = 2.5; ctx.strokeStyle = R.color; ctx.stroke();
+
+      // synergy ribbon across the arena window
+      if (st.buff) {
+        ctx.save();
+        roundRect(ctx, ax + 70, ay + ah - 50, aw - 140, 38, 19);
+        ctx.fillStyle = 'rgba(125,249,255,.92)'; ctx.shadowColor = '#7df9ff'; ctx.shadowBlur = 18; ctx.fill();
+        ctx.shadowBlur = 0; ctx.fillStyle = '#04141a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.font = '800 20px -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+        ctx.fillText('⚡ SYNERGY +2/+2', W / 2, ay + ah - 31);
+        ctx.restore();
+      }
+
+      // --- Flavor text
+      ctx.textAlign = 'center'; ctx.textBaseline = 'alphabetic';
+      ctx.fillStyle = '#c9d2ee';
+      ctx.font = 'italic 500 22px Georgia, "Times New Roman", serif';
+      wrapText(ctx, c.text, W / 2, 510, W - 110, 28);
+
+      // --- Stat boxes
+      function statBox(x, label, value, color) {
+        var y = 566, w = 168, h = 100;
+        roundRect(ctx, x, y, w, h, 16);
+        var sg = ctx.createLinearGradient(0, y, 0, y + h);
+        sg.addColorStop(0, '#26304f'); sg.addColorStop(1, '#0c1020');
+        ctx.fillStyle = sg; ctx.fill();
+        ctx.lineWidth = 3; ctx.strokeStyle = color; ctx.stroke();
+        ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(255,255,255,.25)';
+        ctx.beginPath(); ctx.moveTo(x + 14, y + 4); ctx.lineTo(x + w - 14, y + 4); ctx.stroke();
+        ctx.textAlign = 'center';
+        ctx.fillStyle = color; ctx.font = '800 20px -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+        ctx.fillText(label, x + w / 2, y + 30);
+        ctx.fillStyle = st.buff ? '#7dffa8' : '#ffffff';
+        ctx.shadowColor = st.buff ? '#7dffa8' : color; ctx.shadowBlur = 12;
+        ctx.font = '900 54px -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+        ctx.fillText(String(value), x + w / 2, y + 84);
+        ctx.shadowBlur = 0;
+      }
+      statBox(44, 'ATK', st.atk, '#ff7a59');
+      statBox(W - 44 - 168, 'HP', st.hp, '#4ade80');
+
+      // --- Footer: marker id
+      ctx.fillStyle = 'rgba(255,255,255,.55)';
+      ctx.font = '700 16px -apple-system, "Segoe UI", Roboto, Arial, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('#' + (markerId < 10 ? '0' : '') + markerId, W / 2, 626);
+      ctx.fillText('AETHER', W / 2, 648);
+      ctx.restore();
+    }
+
+    function textureKey(markerId) {
+      var c = cardFor(markerId), st = statsFor(markerId);
+      return [state.binding[markerId], st.atk, st.hp, st.buff ? 1 : 0, c.role === 'HERO' ? state.heroLevel : 0].join('|');
+    }
+
+    function ensureTexture(rec) {
+      var key = textureKey(rec.id);
+      if (rec.texKey === key && rec.tex) return;
+      if (!rec.canvas) {
+        rec.canvas = document.createElement('canvas');
+        rec.canvas.width = TEX_W; rec.canvas.height = TEX_H;
+        rec.ctx = rec.canvas.getContext('2d');
+      }
+      drawCard(rec.ctx, rec.id);
+      if (!rec.tex) {
+        rec.tex = new THREE.CanvasTexture(rec.canvas);
+        if ('colorSpace' in rec.tex && THREE.SRGBColorSpace) rec.tex.colorSpace = THREE.SRGBColorSpace;
+        else if (THREE.sRGBEncoding) rec.tex.encoding = THREE.sRGBEncoding;
+        rec.tex.anisotropy = 4;
+        rec.tex.generateMipmaps = true;
+        rec.tex.minFilter = THREE.LinearMipmapLinearFilter;
+      }
+      rec.tex.needsUpdate = true;
+      rec.texKey = key;
+      var mesh = rec.planeEl.getObject3D('mesh');
+      if (mesh && mesh.material.map !== rec.tex) {
+        mesh.material.map = rec.tex;
+        mesh.material.color.set('#ffffff');
+        mesh.material.toneMapped = false;
+        mesh.material.needsUpdate = true;
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Low-poly hologram models (shared geometry + materials per role)
+    // ------------------------------------------------------------------
+    var SHARED = null;
+    function shared() {
+      if (SHARED) return SHARED;
+      var add = THREE.AdditiveBlending;
+      function solid(hex, emissive, metal, rough) {
+        return new THREE.MeshStandardMaterial({ color: hex, emissive: emissive, emissiveIntensity: 0.9, metalness: metal, roughness: rough, flatShading: true, side: THREE.DoubleSide });
+      }
+      function glow(hex, op) {
+        return new THREE.MeshBasicMaterial({ color: hex, transparent: true, opacity: op, blending: add, depthWrite: false, side: THREE.DoubleSide, toneMapped: false });
+      }
+      function edges(hex) {
+        return new THREE.LineBasicMaterial({ color: hex, transparent: true, opacity: 0.7, blending: add, depthWrite: false, toneMapped: false });
+      }
+      var wing = new THREE.BufferGeometry();
+      wing.setAttribute('position', new THREE.Float32BufferAttribute([
+        0, 0.05, 0.08,   0, -0.03, -0.10,   0.66, 0.20, -0.06,   0.36, -0.06, -0.24,   0.40, 0.13, 0.13
+      ], 3));
+      wing.setIndex([0, 4, 2, 0, 2, 3, 0, 3, 1]);
+      wing.computeVertexNormals();
+
+      SHARED = {
+        geo: {
+          octa: new THREE.OctahedronGeometry(0.34, 0),
+          crown: new THREE.TorusGeometry(0.27, 0.032, 6, 20),
+          spike: new THREE.ConeGeometry(0.045, 0.14, 4),
+          obelisk: new THREE.ConeGeometry(0.2, 1.05, 4),
+          pedestal: new THREE.CylinderGeometry(0.28, 0.34, 0.14, 6),
+          cap: new THREE.OctahedronGeometry(0.09, 0),
+          shard: new THREE.TetrahedronGeometry(0.07, 0),
+          dodeca: new THREE.DodecahedronGeometry(0.26, 0),
+          wing: wing,
+          beak: new THREE.ConeGeometry(0.06, 0.18, 4),
+          knot: new THREE.TorusKnotGeometry(0.22, 0.065, 72, 8, 2, 3),
+          core: new THREE.IcosahedronGeometry(0.1, 0),
+          orbit: new THREE.TorusGeometry(0.36, 0.008, 4, 48),
+          ring: new THREE.RingGeometry(0.46, 0.56, 40, 1),
+          column: new THREE.CylinderGeometry(0.44, 0.2, 0.62, 24, 1, true)
+        },
+        mat: {
+          HERO: solid(0xffc531, 0x4a2c00, 0.85, 0.25),
+          LANDMARK: solid(0x9d4dff, 0x2a0a55, 0.4, 0.35),
+          UNIT: solid(0x22d3ee, 0x03404d, 0.35, 0.3),
+          SPELL: solid(0xf43fd0, 0x6a0758, 0.3, 0.3),
+          pedestal: solid(0x2c2340, 0x0d0718, 0.6, 0.5),
+          white: new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false })
+        },
+        glow: {
+          HERO: glow(0xffc531, 0.5), LANDMARK: glow(0xa855f7, 0.5), UNIT: glow(0x22d3ee, 0.5), SPELL: glow(0xf43fd0, 0.5)
+        },
+        column: {
+          HERO: glow(0xffc531, 0.09), LANDMARK: glow(0xa855f7, 0.09), UNIT: glow(0x22d3ee, 0.09), SPELL: glow(0xf43fd0, 0.09)
+        },
+        edges: {
+          HERO: edges(0xfff1c2), LANDMARK: edges(0xe9d5ff), UNIT: edges(0xcffafe), SPELL: edges(0xfbcfe8)
+        },
+        edgeGeo: new Map()
+      };
+      return SHARED;
+    }
+    function withEdges(mesh, role) {
+      var S = shared();
+      var g = mesh.geometry;
+      if (!S.edgeGeo.has(g)) S.edgeGeo.set(g, new THREE.EdgesGeometry(g, 1));
+      mesh.add(new THREE.LineSegments(S.edgeGeo.get(g), S.edges[role]));
+      return mesh;
+    }
+
+    function buildHologram(role) {
+      var S = shared(), G = S.geo, M = S.mat;
+      var root = new THREE.Group();     // at marker-local y = 0.65
+      var spin = new THREE.Group();     // rotates around +Y
+      var model = new THREE.Group();    // scaled by pop + hero level
+      root.add(spin); spin.add(model);
+
+      // projector base ring on the card + faint light column
+      var ring = new THREE.Mesh(G.ring, S.glow[role]);
+      ring.rotation.x = -Math.PI / 2; ring.position.y = -0.6;
+      root.add(ring);
+      var column = new THREE.Mesh(G.column, S.column[role]);
+      column.position.y = -0.31;
+      root.add(column);
+
+      var anim;
+      if (role === 'HERO') {
+        var gem = withEdges(new THREE.Mesh(G.octa, M.HERO), role);
+        gem.scale.set(1, 1.3, 1);
+        var crown = new THREE.Group();
+        var band = withEdges(new THREE.Mesh(G.crown, M.HERO), role);
+        band.rotation.x = Math.PI / 2;
+        crown.add(band);
+        for (var i = 0; i < 6; i++) {
+          var sp = new THREE.Mesh(G.spike, M.HERO);
+          var a = i / 6 * Math.PI * 2;
+          sp.position.set(Math.cos(a) * 0.27, 0.07, Math.sin(a) * 0.27);
+          crown.add(sp);
+        }
+        crown.position.y = 0.6;
+        model.add(gem, crown);
+        anim = function (t) { crown.rotation.y = -t * 1.4; crown.position.y = 0.6 + Math.sin(t * 2.2) * 0.04; gem.rotation.y = t * 0.3; };
+      } else if (role === 'LANDMARK') {
+        var ped = withEdges(new THREE.Mesh(G.pedestal, M.pedestal), role);
+        ped.position.y = -0.5;
+        var ob = withEdges(new THREE.Mesh(G.obelisk, M.LANDMARK), role);
+        ob.position.y = 0.09; ob.rotation.y = Math.PI / 4;
+        var cap = withEdges(new THREE.Mesh(G.cap, M.LANDMARK), role);
+        cap.position.y = 0.76;
+        var shards = new THREE.Group();
+        for (var j = 0; j < 3; j++) {
+          var s = new THREE.Mesh(G.shard, M.LANDMARK);
+          var b = j / 3 * Math.PI * 2;
+          s.position.set(Math.cos(b) * 0.38, 0.1 + j * 0.12, Math.sin(b) * 0.38);
+          shards.add(s);
+        }
+        model.add(ped, ob, cap, shards);
+        anim = function (t) { cap.position.y = 0.76 + Math.sin(t * 2) * 0.05; cap.rotation.y = t * 2; shards.rotation.y = t * 0.9; };
+      } else if (role === 'UNIT') {
+        var body = withEdges(new THREE.Mesh(G.dodeca, M.UNIT), role);
+        var wl = withEdges(new THREE.Mesh(G.wing, M.UNIT), role);
+        var wr = withEdges(new THREE.Mesh(G.wing, M.UNIT), role);
+        wl.position.set(0.16, 0.04, 0); wr.position.set(-0.16, 0.04, 0); wr.scale.x = -1;
+        var beak = new THREE.Mesh(G.beak, M.HERO);
+        beak.rotation.x = Math.PI / 2; beak.position.set(0, 0.04, 0.3);
+        model.add(body, wl, wr, beak);
+        anim = function (t) { var f = Math.sin(t * 5) * 0.55; wl.rotation.z = f; wr.rotation.z = -f; body.position.y = Math.sin(t * 5 + 1) * 0.03; };
+      } else { // SPELL
+        var knot = withEdges(new THREE.Mesh(G.knot, M.SPELL), role);
+        var core = new THREE.Mesh(G.core, M.white);
+        var orbitA = new THREE.Mesh(G.orbit, S.glow.SPELL);
+        var orbitB = new THREE.Mesh(G.orbit, S.glow.SPELL);
+        orbitA.rotation.x = Math.PI / 2.6; orbitB.rotation.z = Math.PI / 2.6;
+        model.add(knot, core, orbitA, orbitB);
+        anim = function (t) { knot.rotation.x = t * 0.7; var p = 1 + Math.sin(t * 6) * 0.25; core.scale.set(p, p, p); orbitA.rotation.y = t * 1.7; orbitB.rotation.x = t * 1.3; };
+      }
+      root.userData = { spin: spin, model: model, ring: ring, anim: anim, role: role };
+      return root;
+    }
+
+    // ------------------------------------------------------------------
+    // Synergy beams (world space, pooled)
+    // ------------------------------------------------------------------
+    var beams = [];
+    var beamRoot = null;
+    var UP = new THREE.Vector3(0, 1, 0);
+    var tmpA = new THREE.Vector3(), tmpB = new THREE.Vector3(), tmpD = new THREE.Vector3(), tmpM = new THREE.Vector3();
+
+    function makeBeam() {
+      var add = THREE.AdditiveBlending;
+      var g = new THREE.Group();
+      var core = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 1, 8, 1, true),
+        new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.95, blending: add, depthWrite: false, toneMapped: false }));
+      var glow = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 1, 12, 1, true),
+        new THREE.MeshBasicMaterial({ color: 0x7df9ff, transparent: true, opacity: 0.35, blending: add, depthWrite: false, toneMapped: false, side: THREE.DoubleSide }));
+      var sphereGeo = new THREE.IcosahedronGeometry(0.09, 1);
+      var capMat = new THREE.MeshBasicMaterial({ color: 0xb8ffff, transparent: true, opacity: 0.9, blending: add, depthWrite: false, toneMapped: false });
+      var capA = new THREE.Mesh(sphereGeo, capMat), capB = new THREE.Mesh(sphereGeo, capMat);
+      var arcPts = new Float32Array(16 * 3);
+      var arcGeo = new THREE.BufferGeometry();
+      arcGeo.setAttribute('position', new THREE.BufferAttribute(arcPts, 3));
+      var arc = new THREE.Line(arcGeo, new THREE.LineBasicMaterial({ color: 0xe0ffff, transparent: true, opacity: 0.9, blending: add, depthWrite: false, toneMapped: false }));
+      arc.frustumCulled = false;
+      var shaft = new THREE.Group();
+      shaft.add(core, glow);
+      g.add(shaft, capA, capB, arc);
+      g.visible = false;
+      g.userData = { shaft: shaft, glow: glow, capA: capA, capB: capB, arc: arc, arcPts: arcPts };
+      beamRoot.add(g);
+      return g;
+    }
+
+    function updateBeams(t) {
+      var links = state.links;
+      for (var i = 0; i < links.length; i++) {
+        var a = state.records.get(links[i][0]).obj, b = state.records.get(links[i][1]).obj;
+        if (!a.visible || !b.visible) { if (beams[i]) beams[i].visible = false; continue; }
+        var beam = beams[i] || (beams[i] = makeBeam());
+        var u = beam.userData;
+        a.updateWorldMatrix(true, false); b.updateWorldMatrix(true, false);
+        a.localToWorld(tmpA.set(0, 0.16, 0));
+        b.localToWorld(tmpB.set(0, 0.16, 0));
+        tmpD.subVectors(tmpB, tmpA);
+        var len = tmpD.length();
+        if (len < 1e-4) { beam.visible = false; continue; }
+        // shaft scale uses the cards' own scale so beam thickness follows marker size
+        var s = a.matrixWorld.getMaxScaleOnAxis() || 1;
+        tmpM.addVectors(tmpA, tmpB).multiplyScalar(0.5);
+        u.shaft.position.copy(tmpM);
+        u.shaft.quaternion.setFromUnitVectors(UP, tmpD.clone().normalize());
+        var pulse = 1 + Math.sin(t * 9 + i) * 0.25;
+        u.shaft.scale.set(s * pulse, len, s * pulse);
+        u.glow.material.opacity = 0.25 + 0.2 * (0.5 + 0.5 * Math.sin(t * 7 + i));
+        u.capA.position.copy(tmpA); u.capB.position.copy(tmpB);
+        var cs = s * (1 + 0.3 * Math.sin(t * 11));
+        u.capA.scale.setScalar(cs); u.capB.scale.setScalar(cs);
+        // jittery lightning arc
+        var P = u.arcPts, n = P.length / 3;
+        for (var k = 0; k < n; k++) {
+          var f = k / (n - 1), amp = Math.sin(f * Math.PI) * 0.12 * s;
+          P[k * 3] = tmpA.x + tmpD.x * f + (Math.random() - 0.5) * amp;
+          P[k * 3 + 1] = tmpA.y + tmpD.y * f + (Math.random() - 0.5) * amp;
+          P[k * 3 + 2] = tmpA.z + tmpD.z * f + (Math.random() - 0.5) * amp;
+        }
+        u.arc.geometry.attributes.position.needsUpdate = true;
+        beam.visible = true;
+      }
+      for (var j = links.length; j < beams.length; j++) if (beams[j]) beams[j].visible = false;
+    }
+
+    // ------------------------------------------------------------------
+    // Per-marker setup
+    // ------------------------------------------------------------------
+    function attachHologram(rec, pop) {
+      var role = cardFor(rec.id).role;
+      if (rec.holo && rec.holo.userData.role === role) { if (pop) rec.popStart = performance.now(); return; }
+      if (rec.holo) rec.holoEl.object3D.remove(rec.holo);
+      rec.holo = buildHologram(role);
+      rec.holoEl.object3D.add(rec.holo);
+      rec.popStart = pop ? performance.now() : -1;
+    }
+
+    function initMarkers(scene) {
+      beamRoot = new THREE.Group();
+      beamRoot.name = 'aether-beams';
+      scene.object3D.add(beamRoot);
+      document.querySelectorAll('a-marker[data-aether-id]').forEach(function (el) {
+        var id = parseInt(el.getAttribute('data-aether-id'), 10);
+        var rec = {
+          id: id, el: el, obj: el.object3D,
+          planeEl: el.querySelector('.card-face'),
+          holoEl: el.querySelector('.holo-anchor'),
+          canvas: null, ctx: null, tex: null, texKey: null,
+          holo: null, popStart: -1, levelPulse: -1, wasVisible: false
+        };
+        state.records.set(id, rec);
+        attachHologram(rec, false);
+      });
+    }
+
+    // ------------------------------------------------------------------
+    // 150 ms proximity / synergy loop (real world-space distances)
+    // ------------------------------------------------------------------
+    var posCache = new Map();
+    function proximityLoop() {
+      state.active.clear();
+      state.records.forEach(function (rec, id) { if (rec.obj.visible) state.active.set(id, rec.obj); });
+
+      posCache.clear();
+      state.active.forEach(function (obj, id) {
+        obj.updateWorldMatrix(true, false);
+        posCache.set(id, new THREE.Vector3().setFromMatrixPosition(obj.matrixWorld));
+      });
+
+      var ids = Array.from(state.active.keys()).sort(function (a, b) { return a - b; });
+      var prevLinks = new Set(state.links.map(function (l) { return l[0] + '-' + l[1]; }));
+      var links = [], buffed = new Set();
+      for (var i = 0; i < ids.length; i++) {
+        for (var j = i + 1; j < ids.length; j++) {
+          var d = posCache.get(ids[i]).distanceTo(posCache.get(ids[j]));
+          // Hysteresis: cards placed long-edge to long-edge sit ~2.45 apart, close to the 2.6 rule,
+          // so pose noise must not make an existing link flicker on and off.
+          var wasLinked = prevLinks.has(ids[i] + '-' + ids[j]);
+          if (d < SYNERGY_DISTANCE || (wasLinked && d < SYNERGY_RELEASE)) { links.push([ids[i], ids[j]]); buffed.add(ids[i]); buffed.add(ids[j]); }
+        }
+      }
+      state.links = links;
+      state.buffed = buffed;
+
+      state.active.forEach(function (obj, id) { ensureTexture(state.records.get(id)); });
+      updateHud();
+    }
+
+    // ------------------------------------------------------------------
+    // HUD
+    // ------------------------------------------------------------------
+    var $ = function (id) { return document.getElementById(id); };
+    var hudCache = '';
+    function updateHud() {
+      var names = [], power = 0;
+      state.active.forEach(function (obj, id) { var c = cardFor(id); names.push(c.name); power += statsFor(id).atk; });
+      var status = !cameraReady ? 'Starting camera…'
+        : names.length === 0 ? 'Scanning… place AETHERFRONT cards in view'
+        : 'Tracking ' + names.length + ': ' + names.join(' · ');
+      var powerTxt = 'Arena Power ' + power + ' · Hero LV ' + state.heroLevel;
+      var syn = state.links.length > 0;
+      var key = status + '|' + powerTxt + '|' + syn + '|' + state.links.length;
+      if (key === hudCache) return;
+      hudCache = key;
+      $('status').textContent = status;
+      $('power').textContent = powerTxt;
+      var synEl = $('synergy');
+      synEl.hidden = !syn;
+      synEl.textContent = '⚡ +2/+2 SYNERGY ACTIVE' + (state.links.length > 1 ? ' ×' + state.links.length : '');
+    }
+
+    var toastTimer = null;
+    function toast(msg) {
+      var t = $('toast');
+      t.textContent = msg; t.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () { t.classList.remove('show'); }, 2200);
+    }
+
+    function setToggle(btn, label, on) {
+      btn.textContent = label + ': ' + (on ? 'ON' : 'OFF');
+      btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+
+    function applyVisibility() {
+      state.records.forEach(function (rec) {
+        rec.planeEl.object3D.visible = state.showCards;
+        rec.holoEl.object3D.visible = state.showModels;
+      });
+    }
+
+    function shuffleDeck() {
+      var prev = state.binding.slice();
+      var b = state.binding;
+      for (var i = b.length - 1; i > 0; i--) {
+        var j = Math.floor(Math.random() * (i + 1));
+        var t = b[i]; b[i] = b[j]; b[j] = t;
+      }
+      // Guarantee every card currently on the table actually changes identity.
+      var activeIds = Array.from(state.active.keys());
+      activeIds.forEach(function (id) {
+        for (var tries = 0; b[id] === prev[id] && tries < 24; tries++) {
+          var k = Math.floor(Math.random() * b.length);
+          if (k === id) continue;
+          var tmp = b[id]; b[id] = b[k]; b[k] = tmp;
+        }
+      });
+      state.records.forEach(function (rec) {
+        attachHologram(rec, true);
+        rec.texKey = null; // force redraw on next sight
+      });
+      state.active.forEach(function (obj, id) { ensureTexture(state.records.get(id)); });
+      applyVisibility();
+      hudCache = '';
+      updateHud();
+      toast(activeIds.length ? 'Deck shuffled: ' + activeIds.length + ' card' + (activeIds.length > 1 ? 's' : '') + ' on the table rebound'
+                             : 'Deck shuffled: all 24 marker identities rebound');
+    }
+
+    function levelUp() {
+      state.heroLevel = state.heroLevel >= MAX_HERO_LEVEL ? 1 : state.heroLevel + 1;
+      var now = performance.now();
+      state.records.forEach(function (rec) { if (cardFor(rec.id).role === 'HERO') rec.levelPulse = now; });
+      state.active.forEach(function (obj, id) { ensureTexture(state.records.get(id)); });
+      hudCache = '';
+      updateHud();
+      toast(state.heroLevel === 1 ? 'Heroes reset to LV 1'
+        : 'Heroes ascend to LV ' + state.heroLevel + ' (+1 ATK / +2 HP per level)');
+    }
+
+    // ------------------------------------------------------------------
+    // Pose sanity guard.
+    // ARToolKit refines each pose from the previous frame while a marker stays visible
+    // (arGetTransMatSquareCont). After a sudden jump such as a fast flick, motion blur or a camera
+    // hiccup, that refinement can diverge to a pose kilometres away or behind the camera and stay
+    // stuck there. When that happens: hide the card, force a fresh (non-continuous) estimate on
+    // the next frame and clear the AR.js smoothing buffer so stale matrices are not averaged back in.
+    // ------------------------------------------------------------------
+    var _pos = new THREE.Vector3(), _scl = new THREE.Vector3();
+    function guardPose(rec) {
+      var o = rec.obj;
+      _pos.copy(o.position);
+      _scl.setFromMatrixScale(o.matrix);
+      var ok = isFinite(_pos.x) && isFinite(_pos.y) && isFinite(_pos.z) &&
+               _pos.z < -0.1 && _pos.length() < 80 &&
+               _scl.x > 0.5 && _scl.x < 1.5 && _scl.y > 0.5 && _scl.y < 1.5 && _scl.z > 0.5 && _scl.z < 1.5;
+      if (ok) return true;
+      o.visible = false;
+      try {
+        var sys = rec.el.sceneEl.systems.arjs;
+        var ac = sys._arSession.arContext.arController;
+        var bm = ac && ac.barcodeMarkers && ac.barcodeMarkers[rec.id];
+        if (bm) bm.inCurrent = false;               // -> inPrevious=false on the next process()
+        var anchor = rec.el.components['arjs-anchor'] && rec.el.components['arjs-anchor']._arAnchor;
+        var ctrl = anchor && anchor.controls;
+        if (ctrl && ctrl.smoothMatrices) ctrl.smoothMatrices.length = 0;
+      } catch (e) { /* AR.js internals unavailable: hiding the card is still safe */ }
+      rec.poseResets = (rec.poseResets || 0) + 1;
+      return false;
+    }
+
+    function heroScale() { return 1 + 0.16 * (state.heroLevel - 1); }
+    function easeOutBack(x) { var c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); }
+
+    // ------------------------------------------------------------------
+    // Per-frame animation (A-Frame component on the scene)
+    // ------------------------------------------------------------------
+    var cameraReady = false;
+    AFRAME.registerComponent('aether-game', {
+      init: function () {
+        var scene = this.el;
+        var self = this;
+        var start = function () {
+          initMarkers(scene);
+          applyVisibility();
+          self.ready = true;
+          setInterval(proximityLoop, PROXIMITY_MS);
+        };
+        if (scene.hasLoaded) start(); else scene.addEventListener('loaded', start);
+
+        $('btnCards').addEventListener('click', function () {
+          state.showCards = !state.showCards; setToggle(this, '3D Card Replace', state.showCards); applyVisibility();
+        });
+        $('btnModels').addEventListener('click', function () {
+          state.showModels = !state.showModels; setToggle(this, '3D Models', state.showModels); applyVisibility();
+        });
+        $('btnShuffle').addEventListener('click', shuffleDeck);
+        $('btnLevel').addEventListener('click', levelUp);
+      },
+      tick: function (time, dt) {
+        if (!this.ready) return;
+        var t = time / 1000, now = performance.now();
+        state.records.forEach(function (rec) {
+          var vis = rec.obj.visible && guardPose(rec);
+          if (vis && !rec.wasVisible) {
+            ensureTexture(rec);           // first frame of a newly found card: draw immediately
+            rec.popStart = now;           // and pop its hologram in
+          }
+          rec.wasVisible = vis;
+          if (!vis || !rec.holo) return;
+          var u = rec.holo.userData;
+          u.spin.rotation.y += (dt || 16) * 0.0007;   // slow Y-axis rotation
+          u.anim(t);
+          var pop = 1;
+          if (rec.popStart >= 0) {
+            var p = Math.min(1, (now - rec.popStart) / 450);
+            pop = Math.max(0.001, easeOutBack(p));
+            if (p >= 1) rec.popStart = -1;
+          }
+          var sc = pop * (u.role === 'HERO' ? heroScale() : 1);
+          if (rec.levelPulse >= 0) {
+            var q = (now - rec.levelPulse) / 600;
+            if (q >= 1) rec.levelPulse = -1;
+            else sc *= 1 + Math.sin(q * Math.PI) * 0.25;
+          }
+          u.model.scale.setScalar(sc);
+          u.ring.scale.setScalar(1 + 0.06 * Math.sin(t * 3));
+        });
+      },
+      tock: function (time) {
+        if (!this.ready) return;
+        updateBeams(time / 1000);
+      }
+    });
+
+    // ------------------------------------------------------------------
+    // Camera lifecycle (iOS Safari: resume after tab switches, tap gate)
+    // ------------------------------------------------------------------
+    function arVideo() { return document.querySelector('video'); }
+    function playAll() {
+      document.querySelectorAll('video').forEach(function (v) {
+        window.__aetherHardenVideo(v);
+        if (v.paused) v.play();
+      });
+    }
+    window.addEventListener('aether:needs-tap', function () { $('gate').hidden = false; });
+    $('gateBtn').addEventListener('click', function () { $('gate').hidden = true; playAll(); });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) playAll(); });
+    window.addEventListener('pageshow', playAll);
+    window.addEventListener('orientationchange', function () {
+      // iOS reports the new size late; nudge AR.js to re-fit video + canvas.
+      [150, 500, 1000].forEach(function (ms) { setTimeout(function () { window.dispatchEvent(new Event('resize')); }, ms); });
+    });
+
+    // AR.js picks "portrait"/"landscape" processing from the <video> element's on-screen size at
+    // start-up, which can be measured before the stream is laid out. In "portrait" it squeezes the
+    // frame assuming a 3:4 portrait stream, so a mismatch distorts every pose (cards that touch can
+    // read ~40% closer than they are). Keep it in sync with the stream's real aspect instead.
+    function syncArOrientation() {
+      var v = arVideo();
+      var sys = document.querySelector('a-scene').systems.arjs;
+      var ac = sys && sys._arSession && sys._arSession.arContext && sys._arSession.arContext.arController;
+      if (!v || !ac || !v.videoWidth) return;
+      var o = v.videoHeight > v.videoWidth ? 'portrait' : 'landscape';
+      if (ac.orientation !== o) {
+        ac.orientation = o;
+        if (ac.options) ac.options.orientation = o;
+      }
+    }
+    setInterval(syncArOrientation, 1000);
+    window.addEventListener('resize', function () { setTimeout(syncArOrientation, 300); });
+
+    var readyPoll = setInterval(function () {
+      var v = arVideo();
+      if (v && v.readyState >= 2 && v.videoWidth > 0) {
+        cameraReady = true;
+        clearInterval(readyPoll);
+        syncArOrientation();
+        hudCache = '';
+        updateHud();
+      }
+    }, 250);
+    // If the camera stream exists but never starts (autoplay policy), offer the tap gate.
+    setTimeout(function () {
+      var v = arVideo();
+      if (v && v.srcObject && v.paused) $('gate').hidden = false;
+    }, 3500);
+
+    // Debug handle (read-only use from the console).
+    window.AETHERFRONT = { state: state, shuffleDeck: shuffleDeck, levelUp: levelUp, cardFor: cardFor, statsFor: statsFor };
+  })();
+  </script>
+
+  <!-- ================= AR SCENE ================= -->
+  <a-scene
+    embedded
+    aether-game
+    loading-screen="enabled: false"
+    vr-mode-ui="enabled: false"
+    device-orientation-permission-ui="enabled: false"
+    renderer="logarithmicDepthBuffer: true; antialias: true; colorManagement: true;"
+    arjs="sourceType: webcam; debugUIEnabled: false; detectionMode: mono_and_matrix; matrixCodeType: 4x4_BCH_13_9_3; maxDetectionRate: 60; patternRatio: 0.5; errorPopup: arjs-error;">
+
+    <a-entity light="type: ambient; color: #c9d6ff; intensity: 1.1"></a-entity>
+    <a-entity light="type: directional; color: #ffffff; intensity: 2.2" position="0.6 1.2 1"></a-entity>
+    <a-entity light="type: directional; color: #7df9ff; intensity: 0.8" position="-1 0.4 -0.5"></a-entity>
+
+    <!-- a-marker elements 0..23 are generated below -->
+
+    <a-entity camera></a-entity>
+  </a-scene>
+
+  <script>
+    // Generate the 24 barcode markers before A-Frame initialises the scene.
+    // NOTE: the a-marker primitive maps the hyphenated attributes smooth-count / smooth-tolerance /
+    // smooth-threshold. HTML lower-cases attribute names, so "smoothCount" would be silently ignored.
+    (function () {
+      var scene = document.querySelector('a-scene');
+      var cam = scene.querySelector('[camera]');
+      for (var id = 0; id < window.AETHER_DATA.MARKER_COUNT; id++) {
+        var m = document.createElement('a-marker');
+        m.setAttribute('type', 'barcode');
+        m.setAttribute('value', String(id));
+        m.setAttribute('smooth', 'true');
+        m.setAttribute('smooth-count', '10');
+        m.setAttribute('smooth-tolerance', '0.01');
+        m.setAttribute('smooth-threshold', '5');
+        m.setAttribute('data-aether-id', String(id));
+        m.id = 'marker-' + id;
+
+        var plane = document.createElement('a-plane');
+        plane.className = 'card-face';
+        plane.setAttribute('rotation', '-90 0 0');
+        plane.setAttribute('width', '1.75');
+        plane.setAttribute('height', '2.45');
+        plane.setAttribute('position', '0 0.02 0');
+        plane.setAttribute('material', 'shader: flat; side: double; color: #ffffff');
+
+        var holo = document.createElement('a-entity');
+        holo.className = 'holo-anchor';
+        holo.setAttribute('position', '0 0.65 0');
+
+        m.appendChild(plane);
+        m.appendChild(holo);
+        scene.insertBefore(m, cam);
+      }
+    })();
+  </script>
+</body>
+</html>

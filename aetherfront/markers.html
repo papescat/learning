@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AETHERFRONT – Printable Marker Cards (4x4_BCH_13_9_3, IDs 0–23)</title>
+  <style id="page-size">@page { size: letter; margin: 0.35in; }</style>
+  <style>
+    :root {
+      --card-w: 2.5in;
+      --card-h: 3.5in;
+      /* Marker = card width / 1.75 so the 1.75 x 2.45 AR plane covers the card exactly. */
+      --marker: 1.428571in;
+      --cut: #8a8a8a;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background: #5b6170;
+      color: #111;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    /* ---------- Screen toolbar ---------- */
+    .toolbar {
+      position: sticky; top: 0; z-index: 5;
+      display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: center;
+      padding: 12px 16px; background: #10131c; color: #e8ecf5; font-size: 14px;
+      box-shadow: 0 2px 10px rgba(0,0,0,.35);
+    }
+    .toolbar strong { letter-spacing: .12em; color: #ffc531; }
+    .toolbar button, .toolbar select {
+      font: inherit; padding: 8px 14px; border-radius: 8px; border: 1px solid #39405a;
+      background: #1c2233; color: #fff; cursor: pointer;
+    }
+    .toolbar button.primary { background: #ffc531; color: #111; border-color: #ffc531; font-weight: 700; }
+    .toolbar .note { opacity: .75; max-width: 520px; }
+
+    /* ---------- Pages ---------- */
+    .sheet {
+      width: 7.5in;
+      box-sizing: content-box;
+      margin: 24px auto;
+      padding: 0.3in 0.25in;
+      background: #fff;
+      box-shadow: 0 6px 24px rgba(0,0,0,.35);
+      break-after: page;
+      page-break-after: always;
+    }
+    .sheet:last-child { break-after: auto; page-break-after: auto; }
+    .sheet-head {
+      display: flex; justify-content: space-between; align-items: baseline;
+      font-size: 10pt; margin: 0 0 0.12in; padding: 0 0.05in;
+    }
+    .sheet-head b { letter-spacing: .18em; }
+
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(3, var(--card-w));
+      grid-auto-rows: var(--card-h);
+      justify-content: center;
+    }
+
+    /* ---------- Card ---------- */
+    .card {
+      position: relative;
+      width: var(--card-w);
+      height: var(--card-h);
+      border-right: 1px dashed var(--cut);
+      border-bottom: 1px dashed var(--cut);
+      background: #fff;            /* solid white quiet zone */
+      overflow: hidden;
+    }
+    .card.col0 { border-left: 1px dashed var(--cut); }
+    .card.row0 { border-top: 1px dashed var(--cut); }
+
+    /* Marker is centred. Horizontal clearance = (2.5 - 1.4286)/2 = 0.536in (37.5% of marker width).
+       Vertical clearance to text bands >= 0.39in (27% of marker width). Min required: 25% = 0.357in. */
+    .marker {
+      position: absolute;
+      left: calc((var(--card-w) - var(--marker)) / 2);
+      top: calc((var(--card-h) - var(--marker)) / 2);
+      width: var(--marker); height: var(--marker);
+      line-height: 0;
+    }
+    .marker svg { width: 100%; height: 100%; display: block; }
+
+    .band {
+      position: absolute; left: 0.16in; right: 0.16in;
+      height: 0.5in;
+      display: flex; flex-direction: column; justify-content: center; align-items: center;
+      text-align: center; color: #333; line-height: 1.15;
+    }
+    .band.top { top: 0.14in; }       /* ends 0.64in from top; marker starts at 1.036in */
+    .band.bottom { bottom: 0.14in; } /* starts 2.86in from top; marker ends at 2.464in  */
+    .band .id { font-size: 7pt; letter-spacing: .14em; color: #666; }
+    .band .name { font-size: 11pt; font-weight: 700; color: #222; }
+    .band .role { font-size: 7.5pt; letter-spacing: .2em; font-weight: 700; }
+    .band .hint { font-size: 6.5pt; color: #777; letter-spacing: .06em; }
+    .role-HERO { color: #a87900; } .role-LANDMARK { color: #7c2fc7; }
+    .role-UNIT { color: #0b8aa1; } .role-SPELL { color: #b8199a; }
+
+    /* ---------- Calibration ---------- */
+    .calib {
+      display: flex; gap: 0.35in; align-items: flex-end; justify-content: space-between;
+      margin-top: 0.22in; padding: 0 0.1in; font-size: 8.5pt; color: #333;
+    }
+    .scale { width: 2in; }
+    .scale svg { width: 2in; height: 0.36in; display: block; }
+    .scale .cap { font-size: 8pt; text-align: center; margin-top: 2px; font-weight: 600; }
+    .calib ul { margin: 0; padding-left: 1.1em; max-width: 4.6in; }
+    .calib li { margin: 0.02in 0; }
+
+    @media print {
+      body { background: #fff; }
+      .toolbar { display: none; }
+      .sheet { margin: 0 auto; box-shadow: none; padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="toolbar">
+    <strong>AETHERFRONT MARKERS</strong>
+    <label>Paper
+      <select id="paper">
+        <option value="letter">US Letter</option>
+        <option value="A4">A4</option>
+      </select>
+    </label>
+    <button class="primary" id="printBtn" type="button">Print 24 cards</button>
+    <span class="note">Print at <b>100% / Actual size</b> (turn off “Fit to page”), then check that the scale bar measures exactly 2 in.</span>
+  </div>
+
+  <main id="sheets"></main>
+
+  <script src="deck.js"></script>
+  <script>
+    (function () {
+      'use strict';
+      var D = window.AETHER_DATA;
+      var PER_PAGE = 6, COLS = 3;
+      var pages = Math.ceil(D.MARKER_COUNT / PER_PAGE);
+      var root = document.getElementById('sheets');
+
+      function scaleBarSVG() {
+        // 2.00 in bar, ticks every 1/4 in, labelled 0 / 1 / 2 in. viewBox units = 1/100 in.
+        var s = '<svg viewBox="0 0 200 36" xmlns="http://www.w3.org/2000/svg" aria-label="2 inch calibration bar">';
+        s += '<rect x="0" y="22" width="100" height="6" fill="#000"/>';
+        s += '<rect x="100" y="22" width="100" height="6" fill="#fff" stroke="#000" stroke-width="0.8"/>';
+        for (var i = 0; i <= 8; i++) {
+          var x = i * 25, h = (i % 4 === 0) ? 14 : 8;
+          x = Math.min(Math.max(x, 0.4), 199.6);
+          s += '<line x1="' + x + '" y1="' + (22 - h) + '" x2="' + x + '" y2="28" stroke="#000" stroke-width="0.8"/>';
+        }
+        s += '<text x="1" y="7" font-size="7" font-family="sans-serif">0</text>';
+        s += '<text x="97" y="7" font-size="7" font-family="sans-serif">1</text>';
+        s += '<text x="186" y="7" font-size="7" font-family="sans-serif">2 in</text>';
+        return s + '</svg>';
+      }
+
+      function esc(t) { return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+
+      var html = [];
+      for (var p = 0; p < pages; p++) {
+        html.push('<section class="sheet">');
+        html.push('<div class="sheet-head"><b>AETHERFRONT · WEBAR CARDS</b><span>4x4_BCH_13_9_3 · IDs ' +
+          (p * PER_PAGE) + '–' + Math.min(D.MARKER_COUNT - 1, p * PER_PAGE + PER_PAGE - 1) +
+          ' · Sheet ' + (p + 1) + ' / ' + pages + '</span></div>');
+        html.push('<div class="grid">');
+        for (var k = 0; k < PER_PAGE; k++) {
+          var id = p * PER_PAGE + k;
+          if (id >= D.MARKER_COUNT) break;
+          var card = D.DECK[id];
+          var cls = 'card' + (k % COLS === 0 ? ' col0' : '') + (k < COLS ? ' row0' : '');
+          var idStr = (id < 10 ? '0' : '') + id;
+          html.push('<div class="' + cls + '">' +
+            '<div class="band top"><span class="id">MARKER #' + idStr + '</span>' +
+            '<span class="name">' + esc(card.name + ' ' + card.title) + '</span></div>' +
+            '<div class="marker">' + D.markerSVG(id) + '</div>' +
+            '<div class="band bottom"><span class="role role-' + card.role + '">' + D.ROLES[card.role].label + '</span>' +
+            '<span class="hint">▲ top edge · keep marker flat &amp; uncovered</span></div>' +
+            '</div>');
+        }
+        html.push('</div>');
+        html.push('<div class="calib"><div class="scale">' + scaleBarSVG() +
+          '<div class="cap">Calibration: must measure 2.00 in (50.8 mm)</div></div>' +
+          '<ul><li>Cut along the dashed lines; cards are 2.5 × 3.5 in (poker size).</li>' +
+          '<li>Marker squares are 1.43 in with a white quiet zone of at least 0.36 in (25%) on every side.</li>' +
+          '<li>Matte paper or card stock works best; glossy paper causes glare.</li></ul></div>');
+        html.push('</section>');
+      }
+      root.innerHTML = html.join('');
+
+      var paper = document.getElementById('paper');
+      paper.addEventListener('change', function () {
+        document.getElementById('page-size').textContent = '@page { size: ' + paper.value + '; margin: 0.35in; }';
+      });
+      document.getElementById('printBtn').addEventListener('click', function () { window.print(); });
+    })();
+  </script>
+</body>
+</html>
