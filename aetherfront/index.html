@@ -117,7 +117,7 @@
     }
     .pill[aria-pressed="false"] { opacity: .6; }
     .pills { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
-    #btnRange, #btnSiege { opacity: 1; }
+    #btnRange, #btnSiege, #btnLock { opacity: 1; }
     .pill.wave { color: #1a1004; background: linear-gradient(90deg, #ffd35a, #ffb830); border-color: #fff0b0; box-shadow: 0 0 12px rgba(255,200,80,.6); }
     .pill[hidden] { display: none; }
     /* Your real hand, cut out of the camera image, drawn over the 3D cards (under the HUD) */
@@ -196,6 +196,7 @@
       <div id="status">Starting camera…</div>
       <div class="pills">
         <button id="btnTouch" class="pill" type="button" aria-pressed="true">✋ Hand tracking</button>
+        <button id="btnLock" class="pill" type="button" aria-pressed="true">📌 Table lock: ON</button>
         <button id="btnRange" class="pill" type="button" aria-pressed="false">🔭 Range: Normal</button>
         <button id="btnSiege" class="pill" type="button" aria-pressed="false">🏰 Siege: OFF</button>
         <button id="btnWave" class="pill wave" type="button" hidden>▶ Start wave 1</button>
@@ -1160,8 +1161,12 @@
       scene.object3D.add(fxRoot);
       document.querySelectorAll('a-marker[data-aether-id]').forEach(function (el) {
         var id = parseInt(el.getAttribute('data-aether-id'), 10);
+        // AR.js drives the marker (raw pose); the card is drawn on a steady stand-in placed by the table lock.
+        var proxy = new THREE.Group();
+        proxy.name = 'aether-card-' + id; proxy.matrixAutoUpdate = false; proxy.visible = false;
+        scene.object3D.add(proxy);
         var rec = {
-          id: id, el: el, obj: el.object3D,
+          id: id, el: el, obj: proxy, raw: el.object3D,
           planeEl: el.querySelector('.card-face'),
           holoEl: el.querySelector('.holo-anchor'),
           canvas: null, ctx: null, tex: null, texKey: null,
@@ -1173,6 +1178,7 @@
           seenSince: 0, lostAt: 0, lost: null, reappearGap: Infinity, scr: { x: 0, y: 0 }, scrT: 0, speed: 0,
           grid: null, tapN: 0, tapTimer: null
         };
+        proxy.add(rec.planeEl.object3D, rec.holoEl.object3D);
         rec.holoEl.object3D.add(rec.ringSel, rec.ringTgt);
         state.records.set(id, rec);
         attachModel(rec, false);
@@ -1384,7 +1390,7 @@
     // ------------------------------------------------------------------
     var _pos = new V3(), _scl = new V3();
     function guardPose(rec) {
-      var o = rec.obj;
+      var o = rec.raw;
       _pos.copy(o.position);
       _scl.setFromMatrixScale(o.matrix);
       var ok = isFinite(_pos.x) && isFinite(_pos.y) && isFinite(_pos.z) &&
@@ -1403,6 +1409,241 @@
       } catch (e) { /* AR.js internals unavailable: hiding the card is still safe */ }
       rec.poseResets = (rec.poseResets || 0) + 1;
       return false;
+    }
+
+    // ------------------------------------------------------------------
+    // TABLE LOCK: one steady board for every card.
+    // Raw marker poses jitter, and their tilt is the noisiest part. Instead of showing each raw pose,
+    // remember where every card sits on one shared, flat board ("the map") and work out, each frame,
+    // where that whole board is relative to the camera from ALL the cards seen together. Then:
+    //  - every card lies flat on the same table plane (no wobbling tilt),
+    //  - jitter averages out across cards and is filtered (One Euro: still = calm, moving = quick),
+    //  - a card hidden by a hand or the screen edge stays where it was while any other card is seen,
+    //  - a card that is really moved is re-learned within a few frames.
+    // ------------------------------------------------------------------
+    var TABLE = {
+      on: true, map: new Map(), have: false, fitAt: 0, measAt: 0, scale: 1,
+      q: new THREE.Quaternion(), t: new V3(),         // filtered board -> camera
+      mq: new THREE.Quaternion(), mt: new V3(),       // latest measured board -> camera
+      dv: 0, dw: 0,                                   // filtered speeds (One Euro)
+      HOLD_COVERED: 4000,  // a card in view but not seen: assume a hand covers it for this long
+      HOLD_AWAY: 30000,    // a card outside the view: keep it this long
+      STALE: 1500,         // no remembered card seen for this long: hide the board until one is
+      stats: { fits: 0, moved: 0 }
+    };
+    try { if (localStorage.getItem('aether-lock') === 'off') TABLE.on = false; } catch (e) {}
+
+    var _Y = new V3(0, 1, 0), _tq = new THREE.Quaternion(), _tq2 = new THREE.Quaternion(), _tv = new V3(), _tv2 = new V3(), _tv3 = new V3();
+    var _tm = new THREE.Matrix4(), _ts = new V3();
+
+    function yawQuat(yaw, out) { return out.setFromAxisAngle(_Y, yaw); }
+    // Yaw of a direction (the card's X axis) given in board coordinates.
+    function yawOfX(x) { return Math.atan2(-x.z, x.x); }
+
+    // Reads AR.js's raw pose of a detected card.
+    function readRaw(rec) {
+      // AR.js writes the marker's position / quaternion / scale (its matrix is only rebuilt later).
+      var o = rec.raw;
+      if (!rec.meas) rec.meas = { p: new V3(), q: new THREE.Quaternion(), s: 1 };
+      rec.meas.p.copy(o.position); rec.meas.q.copy(o.quaternion);
+      rec.meas.s = (o.scale.x + o.scale.y + o.scale.z) / 3;
+    }
+
+    // Board pose (map entry) the measurement implies, using board->camera (q, t).
+    function measToBoard(rec, q, t, outP) {
+      _tq.copy(q).invert();
+      outP.copy(rec.meas.p).sub(t).applyQuaternion(_tq);
+      _tv3.set(1, 0, 0).applyQuaternion(rec.meas.q).applyQuaternion(_tq);
+      return yawOfX(_tv3);
+    }
+
+    // Fit board -> camera from a set of cards (each with a weight).
+    //  - The board's "up" is the average tilt of the cards: each card's tilt is noisy, but it is what lines
+    //    the picture up with the paper through this phone's lens, and averaging several calms it down.
+    //  - Turning about that up and the position come from where the card centres are (reliable),
+    //    helped by each card's own facing (the only clue when a single card is seen).
+    function fitCards(cards, weights, outQ, outT) {
+      var u = new V3(), sw = 0, pc = new V3(), cc = new V3(), i;
+      // A far-away card can suddenly "flip" its tilt (a known weakness of flat markers): a card whose
+      // tilt disagrees with the board's by over 20° gets almost no say, unless most cards disagree
+      // (then the phone itself turned).
+      var ref = TABLE.have ? new V3(0, 1, 0).applyQuaternion(TABLE.q) : null, agree = 0;
+      var ups = cards.map(function (rec) {
+        var up = new V3(0, 1, 0).applyQuaternion(rec.meas.q);
+        up.ok = !ref || up.dot(ref) > 0.94; if (up.ok) agree++;
+        return up;
+      });
+      var useRef = agree * 2 >= cards.length;
+      cards.forEach(function (rec, i) {
+        var w = weights[i], M = TABLE.map.get(rec.id);
+        u.addScaledVector(ups[i], w * (!useRef || ups[i].ok ? 1 : 0.03));
+        pc.addScaledVector(M.p, w); cc.addScaledVector(rec.meas.p, w); sw += w;
+      });
+      u.normalize(); pc.divideScalar(sw); cc.divideScalar(sw);
+      var R0 = new THREE.Quaternion().setFromUnitVectors(_Y, u);
+      var sn = 0, cs = 0, a = new V3(), c = new V3(), armW = cards.length === 1 ? 1 : 0.5;
+      function add(av, cv, w) {
+        av.addScaledVector(u, -av.dot(u)); cv.addScaledVector(u, -cv.dot(u));
+        sn += w * u.dot(_tv3.crossVectors(av, cv)); cs += w * av.dot(cv);
+      }
+      cards.forEach(function (rec, i) {
+        var w = weights[i], M = TABLE.map.get(rec.id);
+        add(a.copy(M.p).sub(pc).applyQuaternion(R0), c.copy(rec.meas.p).sub(cc), w);
+        add(a.set(1, 0, 0).applyQuaternion(yawQuat(M.yaw, _tq2)).applyQuaternion(R0),
+            c.set(1, 0, 0).applyQuaternion(rec.meas.q), w * armW);
+      });
+      outQ.setFromAxisAngle(u, Math.atan2(sn, cs)).multiply(R0);
+      outT.copy(cc).sub(pc.applyQuaternion(outQ));
+    }
+
+    function residual(rec, q, t) {
+      return _tv2.copy(TABLE.map.get(rec.id).p).applyQuaternion(q).add(t).distanceTo(rec.meas.p);
+    }
+    function inlierLimit(rec) { return 0.5 + 0.05 * rec.meas.p.length(); }
+
+    // Measure the board from the cards seen this frame: guesses from each card and each pair of cards,
+    // keep the guess most cards agree with (so a card someone moved cannot drag the board), then refit.
+    function measureBoard(seen) {
+      var hyps = [], i, j, q, t;
+      for (i = 0; i < seen.length; i++) {
+        var M = TABLE.map.get(seen[i].id);
+        q = seen[i].meas.q.clone().multiply(yawQuat(M.yaw, _tq2).invert());
+        t = seen[i].meas.p.clone().sub(_tv.copy(M.p).applyQuaternion(q));
+        hyps.push({ q: q, t: t, bonus: Math.min(400, M.stable) });
+        for (j = i + 1; j < seen.length && seen.length <= 9; j++) {
+          if (TABLE.map.get(seen[i].id).p.distanceTo(TABLE.map.get(seen[j].id).p) < 1) continue;
+          q = new THREE.Quaternion(); t = new V3();
+          fitCards([seen[i], seen[j]], [1, 1], q, t);
+          hyps.push({ q: q, t: t, bonus: Math.min(400, Math.min(M.stable, TABLE.map.get(seen[j].id).stable)) + 500 });
+        }
+      }
+      var best = null, bestScore = -1;
+      hyps.forEach(function (h) {
+        var score = h.bonus;
+        seen.forEach(function (rec) { if (residual(rec, h.q, h.t) < inlierLimit(rec)) score += 1000; });
+        if (score > bestScore) { bestScore = score; best = h; }
+      });
+      var inl = [], w = [];
+      seen.forEach(function (rec) {
+        var r = residual(rec, best.q, best.t), lim = inlierLimit(rec);
+        if (r < lim) { inl.push(rec); w.push(1 - 0.7 * r / lim); }
+      });
+      if (inl.length) fitCards(inl, w, TABLE.mq, TABLE.mt);
+      else { TABLE.mq.copy(best.q); TABLE.mt.copy(best.t); }
+      return inl;
+    }
+
+    function oneEuroAlpha(cut, dt) { var tau = 1 / (2 * Math.PI * cut); return 1 / (1 + tau / dt); }
+
+    function filterBoard(dt, jump) {
+      if (jump) { TABLE.q.copy(TABLE.mq); TABLE.t.copy(TABLE.mt); TABLE.dv = 0; TABLE.dw = 0; return; }
+      dt = Math.max(0.008, Math.min(0.25, dt));
+      var dist = Math.max(4, TABLE.t.length());
+      // Speeds in "screen terms": translation and rotation both scaled to how far things move on screen.
+      var v = TABLE.mt.distanceTo(TABLE.t) / dist / dt;
+      var w = TABLE.q.angleTo(TABLE.mq) / dt;
+      var ad = oneEuroAlpha(1.0, dt);
+      TABLE.dv += ad * (v - TABLE.dv); TABLE.dw += ad * (w - TABLE.dw);
+      var spd = Math.max(TABLE.dv, TABLE.dw);        // ~fraction of the view per second
+      var a = oneEuroAlpha(1.0 + 10 * spd, dt);
+      TABLE.t.lerp(TABLE.mt, a);
+      TABLE.q.slerp(TABLE.mq, a);
+    }
+
+    function inView(p) {
+      _tv.copy(p);
+      var cam = document.querySelector('a-scene').camera;
+      if (!cam) return true;
+      _tv.applyMatrix4(cam.matrixWorldInverse).applyMatrix4(cam.projectionMatrix);
+      return p.z < 0 && Math.abs(_tv.x) < 0.92 && Math.abs(_tv.y) < 0.92;
+    }
+
+    // Runs first every frame: reads the raw detections and places every card's steady stand-in (rec.obj).
+    function tableFrame(now) {
+      var fresh = [];
+      state.records.forEach(function (rec) {
+        rec._det = rec.raw.visible && guardPose(rec);
+        if (rec._det) { readRaw(rec); fresh.push(rec); rec.detAt = now; }
+      });
+      if (!TABLE.on) {
+        state.records.forEach(function (rec) {
+          rec.obj.visible = rec._det;
+          if (rec._det) { readRaw(rec); rec.obj.matrix.compose(rec.meas.p, rec.meas.q, _ts.setScalar(rec.meas.s)); }
+        });
+        return;
+      }
+      var stale = !TABLE.have || now - TABLE.fitAt > TABLE.STALE;
+      var known = fresh.filter(function (r) { return TABLE.map.has(r.id); });
+      if (!known.length && fresh.length && stale) {
+        // Nothing remembered is in view: start a new board on the steadiest new card.
+        TABLE.map.clear();
+        var r0 = fresh[0];
+        TABLE.map.set(r0.id, { p: new V3(), yaw: 0, seenAt: now, stable: 0, off: 0 });
+        TABLE.mq.copy(r0.meas.q); TABLE.mt.copy(r0.meas.p);
+        filterBoard(0, true);
+        TABLE.have = true; TABLE.fitAt = TABLE.measAt = now;
+        known = [r0];
+      } else if (known.length) {
+        var inl = measureBoard(known);
+        filterBoard((now - TABLE.measAt) / 1000, stale);
+        TABLE.fitAt = TABLE.measAt = now; TABLE.stats.fits++;
+        // Update the map: calm cards drift a little toward their measurement, moved cards jump.
+        known.forEach(function (rec) {
+          var M = TABLE.map.get(rec.id), p = new V3(), yaw = measToBoard(rec, TABLE.mq, TABLE.mt, p);
+          var lim = inlierLimit(rec), r = p.distanceTo(M.p);
+          M.seenAt = now;
+          if (inl.indexOf(rec) < 0) {
+            M.off++;
+            if (M.off >= 3 || known.length === 1) { M.p.copy(p); M.yaw = yaw; M.stable = 0; M.off = 0; TABLE.stats.moved++; }
+            return;
+          }
+          M.off = 0; M.stable++;
+          var a = 0.12 + 0.5 * Math.min(1, Math.max(0, r / lim - 0.1));
+          M.p.lerp(p, a);
+          M.yaw = angleLerp(M.yaw, yaw, Math.min(1, a * 1.5));
+          TABLE.scale += 0.05 * (rec.meas.s - TABLE.scale);
+        });
+      }
+      // New cards join the board where they are seen.
+      if (TABLE.have && now - TABLE.fitAt < 200) {
+        fresh.forEach(function (rec) {
+          if (TABLE.map.has(rec.id)) return;
+          var p = new V3(), yaw = measToBoard(rec, TABLE.mq, TABLE.mt, p);
+          TABLE.map.set(rec.id, { p: p, yaw: yaw, seenAt: now, stable: 0, off: 0 });
+        });
+      }
+      // Place every remembered card.
+      var boardOk = TABLE.have && now - TABLE.fitAt < TABLE.STALE;
+      state.records.forEach(function (rec) {
+        var M = TABLE.map.get(rec.id), show = false;
+        if (M && boardOk) {
+          yawQuat(M.yaw, _tq).premultiply(TABLE.q);
+          _tv2.copy(M.p).applyQuaternion(TABLE.q).add(TABLE.t);
+          _ts.setScalar(TABLE.scale);
+          rec.obj.matrix.compose(_tv2, _tq, _ts);
+          if (rec._det) show = true;
+          else {
+            var gone = now - (rec.detAt || 0);
+            show = gone < (inView(_tv2) ? TABLE.HOLD_COVERED : TABLE.HOLD_AWAY);
+          }
+        }
+        rec.obj.visible = show;
+        rec.obj.matrixWorldNeedsUpdate = true;
+      });
+    }
+
+    function setTableLock(on) {
+      TABLE.on = on; TABLE.map.clear(); TABLE.have = false;
+      // Without the lock, fall back to AR.js's own averaging (the lock's filter replaces it).
+      state.records.forEach(function (rec) {
+        try {
+          var c = rec.el.components['arjs-anchor']._arAnchor.controls;
+          c.parameters.smooth = !on; if (!c.smoothMatrices) c.smoothMatrices = []; c.smoothMatrices.length = 0;
+        } catch (e) {}
+      });
+      try { localStorage.setItem('aether-lock', on ? 'on' : 'off'); } catch (e) {}
+      $('btnLock').textContent = '📌 Table lock: ' + (on ? 'ON' : 'OFF');
+      $('btnLock').setAttribute('aria-pressed', on ? 'true' : 'false');
     }
 
     // ------------------------------------------------------------------
@@ -1551,7 +1792,7 @@
       if (!rect || !cameraReady) return;
       var gapping = false, justLost = false;
       state.records.forEach(function (rec) {
-        if (!rec._vis && rec.wasVisible) {
+        if (!rec._det && rec.wasDet) {
           justLost = true;
           // Just vanished: remember where and how.
           rec.lostAt = now;
@@ -1559,7 +1800,7 @@
                        others: visCount, noOthers: 0, last: now, change: 0, snapAge: now - lastSnap };
           rec.scrT = 0;
         }
-        if (!rec._vis && rec.lostAt > 0 && rec.lost && now - rec.lostAt < TOUCH.HOLD_MAX) gapping = true;
+        if (!rec._det && rec.lostAt > 0 && rec.lost && now - rec.lostAt < TOUCH.HOLD_MAX) gapping = true;
       });
 
       // Camera pixels: snapshot visible cards a few times a second; check hidden ones every frame or two.
@@ -1568,24 +1809,24 @@
       var sampled = (wantBtn || wantCover) && grabFrame(now);
       if (sampled && TOUCH.enabled) {
         state.records.forEach(function (rec) {
-          if (rec._vis) return;
+          if (rec._det) return;
           if (rec.lostAt > 0 && rec.lost) rec.lost.change = Math.max(rec.lost.change, changedShare(rec));
         });
         if (now - lastSnap > 140) {
           lastSnap = now;
-          state.records.forEach(function (rec) { if (rec._vis && now - rec.seenSince > 120) snapshotGrid(rec, rect); });
+          state.records.forEach(function (rec) { if (rec._det && now - rec.seenSince > 120) snapshotGrid(rec, rect); });
         }
       }
 
       state.records.forEach(function (rec) {
-        if (rec._vis) {
+        if (rec._det) {
           toScreen(rec.wPos, rect, _sc);
           if (rec.scrT) {
             var dtm = now - rec.scrT;
             if (dtm > 0) rec.speed = rec.speed * 0.7 + 0.3 * Math.hypot(_sc.x - rec.scr.x, _sc.y - rec.scr.y) / dtm;
           } else rec.speed = 0;
           rec.scr.x = _sc.x; rec.scr.y = _sc.y; rec.scrT = now;
-          if (!rec.wasVisible) {
+          if (!rec.wasDet) {
             rec.reappearGap = rec.lostAt > 0 ? now - rec.lostAt : Infinity;
             if (TOUCH.enabled && rec.lost && rec.lostAt > 0) judgeTouch(rec, now);
             rec.lostAt = 0; rec.lost = null; rec.seenSince = now;
@@ -2670,6 +2911,12 @@
           toast(window.AETHER_FAR ? 'Switching to normal range…' : 'Switching to far range (sharper camera, more work for the phone)…');
           setTimeout(function () { location.reload(); }, 600);
         });
+        setTableLock(TABLE.on);
+        $('btnLock').addEventListener('click', function () {
+          setTableLock(!TABLE.on);
+          toast(TABLE.on ? 'Table lock ON: cards lie flat on one steady board and stay put when covered'
+                         : 'Table lock OFF: raw tracking, every card on its own', 4200);
+        });
         $('btnSiege').addEventListener('click', function () {
           setSiege(!SIEGE.on);
         });
@@ -2689,18 +2936,22 @@
         if (!this.ready) return;
         var t = time / 1000, now = performance.now();
         var visCount = 0;
+        tableFrame(now);
         state.records.forEach(function (rec) {
-          rec._vis = rec.obj.visible && guardPose(rec);
-          if (rec._vis) { refreshWorld(rec); visCount++; }
+          rec._vis = rec.obj.visible;
+          if (rec._vis) refreshWorld(rec);
+          if (rec._det) visCount++;
         });
         touchFrame(now, visCount);
+        state.records.forEach(function (rec) { rec.wasDet = rec._det; });
         state.records.forEach(function (rec) {
           var vis = rec._vis;
           if (vis && !rec.wasVisible) {
             ensureTexture(rec);           // first frame of a newly found card: draw immediately
             // Pop its model in, unless it was only hidden for a moment (a finger tap, a flicker).
-            if (!(rec.reappearGap < 1500)) rec.popStart = now;
+            if (!(now - (rec.hiddenAt || 0) < 1500)) rec.popStart = now;
           }
+          if (!vis && rec.wasVisible) rec.hiddenAt = now;
           rec.wasVisible = vis;
           if (!vis || !rec.model) return;
           if (!rec.dead) rec.model.idle(t);
@@ -2808,7 +3059,7 @@
     window.AETHERFRONT = {
       state: state, shuffleDeck: shuffleDeck, levelUp: levelUp, cardFor: cardFor, statsFor: statsFor,
       attack: function (a, b) { var ra = recOf(a), rb = recOf(b); var r = canAttack(ra, rb); if (r.ok) attack(ra, rb); return r; },
-      touch: TOUCH, btn: BTN, hand: HAND,
+      touch: TOUCH, btn: BTN, hand: HAND, table: TABLE, setTableLock: function (on) { setTableLock(on); },
       siege: { state: SIEGE, set: setSiege, tap: function (id) { siegeTap(recOf(id)); }, wave: siegeWavePress },
       btnScreen: function (id, k) { var rec = recOf(id); return buttonScreen(rec, rec.btns[k], sceneCanvasRect(), { x: 0, y: 0 }); },
       btnVideo: function (id, k) {
@@ -2876,7 +3127,9 @@
         var m = document.createElement('a-marker');
         m.setAttribute('type', 'barcode');
         m.setAttribute('value', String(id));
-        m.setAttribute('smooth', 'true');
+        // With the table lock on, its own filter replaces AR.js's averaging (which only adds lag).
+        var lockOff = false; try { lockOff = localStorage.getItem('aether-lock') === 'off'; } catch (e) {}
+        m.setAttribute('smooth', lockOff ? 'true' : 'false');
         m.setAttribute('smooth-count', '6');
         m.setAttribute('smooth-tolerance', '0.01');
         m.setAttribute('smooth-threshold', '5');

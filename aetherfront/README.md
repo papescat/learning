@@ -61,6 +61,21 @@ Damage equals the attacker's ATK. Heroes gain +1 ATK and +2 HP per level.
 - **Shuffle & Rebind Deck:** randomly reassigns all 24 card identities across marker IDs. Every card currently on the table is guaranteed to get a new identity, along with a new texture and model. Shuffling also starts a new battle: all damage is cleared.
 - **Hero Level-Up:** raises the hero level (LV 1 to LV 6, then back to 1). Each level adds +1 ATK and +2 HP, redraws the hero card faces live, and scales hero models by 12%.
 
+## 📌 Table lock (steady, persistent cards)
+
+On by default. Instead of drawing each card exactly where the camera last saw it, the game remembers
+where every card sits on the table and treats them as one board:
+
+- **Steady:** the board's position comes from all the cards together, and is filtered (calm when the
+  phone is still, quick when you move it). Every card lies flat at the same tilt, so a single card
+  can't wobble or "flip".
+- **Persistent:** a card covered by your hand stays put for 4 s. A card outside the picture stays for
+  30 s, so models don't pop in and out at the screen edge. If the camera loses every card, the board
+  hides and comes back in the same places as soon as any card is seen again.
+- **Moving cards still works:** slide a card and the board re-learns its spot within a few frames.
+
+Tap **📌 Table lock** to switch back to raw tracking, where each card is drawn on its own.
+
 ## 🏰 Siege mode (tabletop tower defense)
 Siege Line's core loop, played with the paper cards. Tap **🏰 Siege** under the status line:
 1. **Setup:** tap the card that will be the **Enemy Gate** (it becomes a portal), then the card that will be **Your Keep** (it becomes a castle). A road appears between them. Lay them a few card-lengths apart.
