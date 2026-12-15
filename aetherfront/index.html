@@ -116,6 +116,8 @@
       background: rgba(22,28,48,.7); border: 1px solid rgba(233,220,192,.45);
     }
     .pill[aria-pressed="false"] { opacity: .6; }
+    .pills { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+    #btnRange { opacity: 1; }
     /* Your real hand, cut out of the camera image, drawn over the 3D cards (under the HUD) */
     #handLayer { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 900; pointer-events: none; display: none; }
     .fingertip {
@@ -190,7 +192,10 @@
         <span id="power">Arena Power 0 · Hero LV 1</span>
       </div>
       <div id="status">Starting camera…</div>
-      <button id="btnTouch" class="pill" type="button" aria-pressed="true">✋ Hand tracking</button>
+      <div class="pills">
+        <button id="btnTouch" class="pill" type="button" aria-pressed="true">✋ Hand tracking</button>
+        <button id="btnRange" class="pill" type="button" aria-pressed="false">🔭 Range: Normal</button>
+      </div>
       <div id="synergy" role="status" aria-live="polite" hidden>⚡ +2/+2 SYNERGY ACTIVE</div>
     </header>
     <nav class="hud-bottom" aria-label="Game controls">
@@ -2070,6 +2075,14 @@
         });
         $('btnShuffle').addEventListener('click', shuffleDeck);
         // Paper controls: card buttons → cover-the-barcode taps → off
+        $('btnRange').textContent = '🔭 Range: ' + (window.AETHER_FAR ? 'Far' : 'Normal');
+        $('btnRange').setAttribute('aria-pressed', window.AETHER_FAR ? 'true' : 'false');
+        $('btnRange').addEventListener('click', function () {
+          // The camera size is fixed when AR starts, so switching reloads the page.
+          try { localStorage.setItem('aether-range', window.AETHER_FAR ? 'normal' : 'far'); } catch (e) {}
+          toast(window.AETHER_FAR ? 'Switching to normal range…' : 'Switching to far range (sharper camera, more work for the phone)…');
+          setTimeout(function () { location.reload(); }, 600);
+        });
         $('btnTouch').addEventListener('click', function () {
           var mode = PAPER_MODES[(PAPER_MODES.indexOf(paperMode()) + 1) % PAPER_MODES.length];
           if (mode === 'hand' && HAND.status === 'failed') mode = 'buttons';
@@ -2144,11 +2157,40 @@
       var sys = document.querySelector('a-scene').systems.arjs;
       var ac = sys && sys._arSession && sys._arSession.arContext && sys._arSession.arContext.arController;
       if (!v || !ac || !v.videoWidth) return;
+      patchPortraitCopy(ac);
+      // When the camera picture is taller than the screen, AR.js centres the picture vertically but
+      // not the 3D canvas, so cards would float a few pixels below their paper. Keep their tops equal.
+      var cv = document.querySelector('a-scene').canvas;
+      if (cv) {
+        var vr = v.getBoundingClientRect(), cr = cv.getBoundingClientRect(), dy = vr.top - cr.top;
+        if (Math.abs(dy) > 0.5 && Math.abs(vr.height - cr.height) < 2) cv.style.marginTop = ((parseFloat(cv.style.marginTop) || 0) + dy) + 'px';
+      }
       var o = v.videoHeight > v.videoWidth ? 'portrait' : 'landscape';
       if (ac.orientation !== o) {
         ac.orientation = o;
         if (ac.options) ac.options.orientation = o;
       }
+    }
+    // In "portrait" AR.js draws the upright camera picture into its search image as if it were
+    // 3:4. Phones often deliver 9:16 instead, which stretches every card sideways: poses drift off
+    // the paper and many barcodes are not found at all. Draw it with its real proportions instead.
+    function patchPortraitCopy(ac) {
+      if (ac.__aetherCopy || typeof ac._copyImageToHeap !== 'function') return;
+      ac.__aetherCopy = true;
+      var original = ac._copyImageToHeap;
+      ac._copyImageToHeap = function (src) {
+        src = src || this.image;
+        if (this.orientation !== 'portrait' || !src || src.data || !src.videoWidth || !this.ctx) return original.call(this, src);
+        var cw = this.canvas.width, ch = this.canvas.height;
+        var dw = ch * src.videoWidth / src.videoHeight;   // full height, true width (360 for 3:4, 270 for 9:16)
+        this.ctx.clearRect(0, 0, cw, ch);
+        this.ctx.drawImage(src, (cw - dw) / 2, 0, dw, ch);
+        var data = this.ctx.getImageData(0, 0, cw, ch).data;
+        if (this.videoLuma) {
+          for (var e = 0, i = 0; i < this.videoSize; i++, e += 4) this.videoLuma[i] = (data[e] * 3 + data[e + 2] + data[e + 1] * 4) >> 3;
+        }
+        return !!this.dataHeap && (this.dataHeap.set(data), true);
+      };
     }
     setInterval(syncArOrientation, 1000);
     window.addEventListener('resize', function () { setTimeout(syncArOrientation, 300); });
@@ -2193,9 +2235,10 @@
   </script>
 
   <!-- ================= AR SCENE ================= -->
-  <!-- Card tracking resolution: on phones AR.js would otherwise guess the "phone-normal" profile
+  <!-- Card tracking resolution: on phones AR.js would otherwise guess its "phone-normal" profile
        and search for markers in a 320x240 image, which makes cards vanish beyond about a foot.
-       Ask the camera for 1280x960 and search a 640x480 copy: about twice the range. -->
+       Normal: a 640x480 camera picture searched at 640x480. The 🔭 Far switch (script below)
+       asks for 1920x1440 and searches 1024x768: more range, more work for the phone. -->
   <a-scene
     embedded
     aether-game
@@ -2203,7 +2246,7 @@
     vr-mode-ui="enabled: false"
     device-orientation-permission-ui="enabled: false"
     renderer="logarithmicDepthBuffer: true; antialias: true; colorManagement: true;"
-    arjs="sourceType: webcam; sourceWidth: 1280; sourceHeight: 960; canvasWidth: 640; canvasHeight: 480; debugUIEnabled: false; detectionMode: mono_and_matrix; matrixCodeType: 4x4_BCH_13_9_3; maxDetectionRate: 60; patternRatio: 0.5; errorPopup: arjs-error;">
+    arjs="sourceType: webcam; sourceWidth: 640; sourceHeight: 480; canvasWidth: 640; canvasHeight: 480; debugUIEnabled: false; detectionMode: mono_and_matrix; matrixCodeType: 4x4_BCH_13_9_3; maxDetectionRate: 60; patternRatio: 0.5; errorPopup: arjs-error;">
 
     <a-entity light="type: ambient; color: #fff1dc; intensity: 0.55"></a-entity>
     <a-entity light="type: directional; color: #fff4e0; intensity: 1.05" position="0.6 1.2 1"></a-entity>
@@ -2213,6 +2256,21 @@
 
     <a-entity camera></a-entity>
   </a-scene>
+  <script>
+    // 🔭 Far range (remembered on this phone). Runs before A-Frame starts the scene (it waits for
+    // the page to finish parsing), so the AR.js system starts with these sizes.
+    (function () {
+      var far = false;
+      try { far = localStorage.getItem('aether-range') === 'far'; } catch (e) {}
+      window.AETHER_FAR = far;
+      if (far) {
+        var sc = document.querySelector('a-scene');
+        sc.setAttribute('arjs', sc.getAttribute('arjs')
+          .replace('sourceWidth: 640; sourceHeight: 480;', 'sourceWidth: 1920; sourceHeight: 1440;')
+          .replace('canvasWidth: 640; canvasHeight: 480;', 'canvasWidth: 1024; canvasHeight: 768;'));
+      }
+    })();
+  </script>
 
   <script>
     // Generate the 24 barcode markers before A-Frame initialises the scene.
