@@ -1831,7 +1831,6 @@
       hands: [], runMs: 0, lastRun: 0, lastVT: -1, errors: 0, delegate: '', log: []
     };
     var HAND_BASE = new URL('vendor/mediapipe/', location.href).href;
-    var handLm = null;
     var handCv = document.createElement('canvas'), handCx = handCv.getContext('2d');
     handCv.id = 'handLayer';
     var maskCv = handCv, maskCx = handCx;
@@ -1841,28 +1840,49 @@
     document.body.appendChild(handCv);
     tipEls.forEach(function (d) { document.body.appendChild(d); });
 
+    // The model runs in a background worker (hand-worker.js) so it never stalls card tracking.
+    var handWorker = null, handBusy = false;
     function loadHands() {
-      if (handLm || HAND.status === 'loading') return;
+      if (handWorker || HAND.status === 'loading') return;
       HAND.status = 'loading'; refreshModePill();
-      import(HAND_BASE + 'vision_bundle.js').then(function (mp) {
-        return mp.FilesetResolver.forVisionTasks(HAND_BASE + 'wasm').then(function (files) {
-          var make = function (delegate) {
-            HAND.delegate = delegate;
-            return mp.HandLandmarker.createFromOptions(files, {
-              baseOptions: { modelAssetPath: HAND_BASE + 'hand_landmarker.task', delegate: delegate },
-              runningMode: 'VIDEO', numHands: 2,
-              minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5
-            });
-          };
-          return make('GPU').catch(function (e) { console.warn('Hand tracking: GPU failed, using CPU', e); return make('CPU'); });
-        });
-      }).then(function (lm) {
-        handLm = lm; HAND.status = 'ready'; refreshModePill();
-        if (HAND.enabled) toast('✋ Hand tracking ready: point your fingertip at a circle on a card and hold still', 4500);
-      }).catch(function (e) {
-        console.error('Hand tracking failed to start', e);
+      var fail = function (why) {
+        console.error('Hand tracking failed to start:', why);
         HAND.status = 'failed';
+        if (handWorker) { handWorker.terminate(); handWorker = null; }
         if (HAND.enabled) { setPaperMode('buttons'); toast('Hand tracking could not start on this phone. Switched to card buttons.', 4500); }
+        refreshModePill();
+      };
+      try { handWorker = new Worker('hand-worker.js'); } catch (e) { fail(e); return; }
+      handWorker.onerror = function (e) { fail(e.message || e); };
+      handWorker.onmessage = function (e) {
+        var m = e.data;
+        if (m.type === 'ready') {
+          HAND.status = 'ready'; HAND.delegate = m.delegate; refreshModePill();
+          if (HAND.enabled) toast('✋ Hand tracking ready: point your fingertip at a circle on a card and hold still', 4500);
+        } else if (m.type === 'error') fail(m.msg);
+        else if (m.type === 'result') {
+          handBusy = false;
+          HAND.runMs = HAND.runMs ? HAND.runMs * 0.8 + m.ms * 0.2 : m.ms;
+          if (m.err) { if (++HAND.errors === 8) fail(m.err); return; }
+          HAND.errors = 0;
+          HAND.hands = m.hands.map(function (h) { return h.map(function (q) { return { x: q[0], y: q[1] }; }); });
+          if (HAND.hands.length) HAND.seenAt = performance.now();
+        }
+      };
+      handWorker.postMessage({ type: 'init', base: HAND_BASE });
+    }
+
+    // Send the worker a small copy of the current camera frame (the model works on ~200 px anyway).
+    var bitmapResize = true;
+    function sendHandFrame(v, now) {
+      handBusy = true;
+      var w = 320, h = Math.round(320 * v.videoHeight / v.videoWidth);
+      var p = bitmapResize ? createImageBitmap(v, { resizeWidth: w, resizeHeight: h, resizeQuality: 'low' }) : createImageBitmap(v);
+      p.then(function (bm) {
+        handWorker.postMessage({ type: 'frame', bitmap: bm, ts: now }, [bm]);
+      }, function () {
+        if (bitmapResize) bitmapResize = false; // older Safari: no resize option
+        handBusy = false;
       });
     }
 
@@ -1885,24 +1905,16 @@
     var hover = null; // { rec, b, since, last, stage }
     function handsFrame(now, rect) {
       var v = arVideo();
-      if (!HAND.enabled || !handLm || !v || v.readyState < 2 || !rect) { hideHand(); hover = null; return; }
+      if (!HAND.enabled || HAND.status !== 'ready' || !v || v.readyState < 2 || !rect) { hideHand(); hover = null; return; }
 
-      // Run the model at most every 50 ms, slower if the phone needs longer (keeps the AR smooth).
-      var interval = Math.max(50, HAND.runMs * 2.2);
-      if (now - HAND.lastRun >= interval && v.currentTime !== HAND.lastVT) {
+      // 15 checks a second while a hand is in view, 4 a second while waiting for one.
+      var handNear = HAND.seenAt && now - HAND.seenAt < 1200;
+      var interval = handNear ? Math.max(66, HAND.runMs * 1.3) : 250;
+      if (HAND.status === 'ready' && !handBusy && now - HAND.lastRun >= interval && v.currentTime !== HAND.lastVT) {
         HAND.lastRun = now; HAND.lastVT = v.currentTime;
-        var t0 = performance.now();
-        try {
-          var res = handLm.detectForVideo(v, now);
-          HAND.hands = (res && res.landmarks) || [];
-          HAND.errors = 0;
-        } catch (e) {
-          if (++HAND.errors === 5) { console.error('Hand tracking keeps failing', e); HAND.status = 'failed'; setPaperMode('buttons'); toast('Hand tracking stopped working. Switched to card buttons.'); }
-          HAND.hands = [];
-        }
-        HAND.runMs = HAND.runMs ? HAND.runMs * 0.8 + (performance.now() - t0) * 0.2 : performance.now() - t0;
-        HAND.seenAt = HAND.hands.length ? now : HAND.seenAt;
+        sendHandFrame(v, now);
       }
+      if (!handNear) HAND.hands = [];
 
       var vr = v.getBoundingClientRect();
       var tips = HAND.hands.map(function (h) { return vidToScreen(h[8], vr, { x: 0, y: 0 }); });
@@ -1992,14 +2004,15 @@
     function drawHands(v, vr) {
       if (!HAND.showHand || !HAND.hands.length || !state.showCards && !state.showModels) { handCv.style.display = 'none'; return; }
       var W = window.innerWidth, H = window.innerHeight;
-      if (handCv.width !== W || handCv.height !== H) { handCv.width = W; handCv.height = H; }
+      if (handCv.width !== (W >> 1) || handCv.height !== (H >> 1)) { handCv.width = W >> 1; handCv.height = H >> 1; } // half resolution: 4x cheaper
       handCv.style.display = 'block';
       maskCx.setTransform(1, 0, 0, 1, 0, 0);
       maskCx.globalCompositeOperation = 'source-over';
-      maskCx.clearRect(0, 0, W, H);
+      maskCx.clearRect(0, 0, handCv.width, handCv.height);
+      maskCx.setTransform(0.5, 0, 0, 0.5, 0, 0);
       maskCx.fillStyle = maskCx.strokeStyle = '#000';
       maskCx.lineCap = maskCx.lineJoin = 'round';
-      maskCx.shadowColor = '#000'; maskCx.shadowBlur = 6;
+      maskCx.shadowColor = '#000'; maskCx.shadowBlur = 3;
       HAND.hands.forEach(function (h) {
         var P = h.map(function (lm) { return vidToScreen(lm, vr, { x: 0, y: 0 }); });
         var fw = Math.hypot(P[5].x - P[9].x, P[5].y - P[9].y) * 1.25 + 4; // finger width (+ room for lag)
@@ -2180,6 +2193,9 @@
   </script>
 
   <!-- ================= AR SCENE ================= -->
+  <!-- Card tracking resolution: on phones AR.js would otherwise guess the "phone-normal" profile
+       and search for markers in a 320x240 image, which makes cards vanish beyond about a foot.
+       Ask the camera for 1280x960 and search a 640x480 copy: about twice the range. -->
   <a-scene
     embedded
     aether-game
@@ -2187,7 +2203,7 @@
     vr-mode-ui="enabled: false"
     device-orientation-permission-ui="enabled: false"
     renderer="logarithmicDepthBuffer: true; antialias: true; colorManagement: true;"
-    arjs="sourceType: webcam; debugUIEnabled: false; detectionMode: mono_and_matrix; matrixCodeType: 4x4_BCH_13_9_3; maxDetectionRate: 60; patternRatio: 0.5; errorPopup: arjs-error;">
+    arjs="sourceType: webcam; sourceWidth: 1280; sourceHeight: 960; canvasWidth: 640; canvasHeight: 480; debugUIEnabled: false; detectionMode: mono_and_matrix; matrixCodeType: 4x4_BCH_13_9_3; maxDetectionRate: 60; patternRatio: 0.5; errorPopup: arjs-error;">
 
     <a-entity light="type: ambient; color: #fff1dc; intensity: 0.55"></a-entity>
     <a-entity light="type: directional; color: #fff4e0; intensity: 1.05" position="0.6 1.2 1"></a-entity>
@@ -2210,7 +2226,7 @@
         m.setAttribute('type', 'barcode');
         m.setAttribute('value', String(id));
         m.setAttribute('smooth', 'true');
-        m.setAttribute('smooth-count', '10');
+        m.setAttribute('smooth-count', '6');
         m.setAttribute('smooth-tolerance', '0.01');
         m.setAttribute('smooth-threshold', '5');
         m.setAttribute('data-aether-id', String(id));

@@ -7,7 +7,8 @@ aetherfront/
 ├── index.html    ← the AR game (camera, 24 tracked cards, HUD, synergy loop)
 ├── markers.html  ← printable sheet: 24 poker-size cards with markers 0–23 + 2" calibration bar
 ├── deck.js       ← shared card roster + the 4x4_BCH_13_9_3 marker encoder
-├── vendor/mediapipe/ ← MediaPipe Tasks Vision 1.4.0 + hand_landmarker.task (Apache-2.0)
+├── hand-worker.js ← runs hand tracking in a background thread
+├── vendor/mediapipe/ ← MediaPipe Tasks Vision 1.4.0 (classic build) + hand_landmarker.task (Apache-2.0)
 └── README.md
 ```
 
@@ -63,6 +64,8 @@ Damage equals the attacker's ATK. Heroes gain +1 ATK and +2 HP per level.
 ## Technical notes
 - **Marker geometry:** AR.js defaults to `patternRatio: 0.5` (set explicitly in `index.html`). The printed black border is therefore 25% of the marker width on each side, and the 4×4 grid fills the middle 50%. The marker is 1/1.75 of the card width, so the `1.75 × 2.45` AR plane exactly covers the physical card.
 - **BCH codes:** `deck.js` encodes IDs with the real ARToolKit `AR_MATRIX_CODE_4x4_BCH_13_9_3` scheme rather than ArUco. That scheme is a BCH(15,11) code shortened to 13 bits with generator x⁴+x+1. The top-left and bottom-left corners are black, the bottom-right corner is white, and the other 13 cells are read row by row. The encoder was checked against the decoder logic in ARToolKit5's `arPattGetID.c` for all 512 IDs in all 4 rotations.
+- **Card tracking resolution:** on phones AR.js guesses its "phone-normal" profile and searches for markers in a 320×240 image. `index.html` sets `sourceWidth/sourceHeight 1280×960` and `canvasWidth/canvasHeight 640×480`, which roughly doubles the distance cards are recognised at.
+- **Hand tracking off the main thread:** `hand-worker.js` runs MediaPipe in a Web Worker. Frames go to it as 320 px `ImageBitmap`s, 4 times a second until a hand appears and then 15 times a second, so the model never stalls card tracking or rendering.
 - **Smoothing attributes:** the spec's `smoothCount` / `smoothTolerance` / `smoothThreshold` are written as `smooth-count`, `smooth-tolerance` and `smooth-threshold`. Those are the names the `a-marker` primitive maps. HTML lowercases attribute names, so the camelCase spelling would be silently ignored.
 - **iOS video:** a small script runs before AR.js loads. It forces `muted`, `playsinline`, `webkit-playsinline` and `autoplay`, both as attributes and as DOM properties, on any `<video>` before `play()` is called. It also resumes the camera after tab switches and shows a tap-to-start gate if autoplay is refused.
 - **Pinning AR.js:** `index.html` loads AR.js from `raw.githack.com/…/master` as specified. For a long-lived production deployment, pin a release instead, for example `https://cdn.jsdelivr.net/gh/AR-js-org/AR.js@3.4.8/aframe/build/aframe-ar.js`, so an upstream change can't break the game.
