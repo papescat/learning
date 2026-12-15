@@ -25,24 +25,29 @@ Pick one:
 
 ### 3. Play on iOS Safari (or Chrome on Android)
 Open the HTTPS URL on the phone and tap **Allow** when Safari asks for the camera. If a "Start camera" button appears, tap it. Lay cards flat on a well-lit table and point the camera at them from about 30–60 cm.
-- Each card is replaced by a 3D card face, and a hologram rises above it.
-- Put two cards edge to edge. An energy beam connects them, and **⚡ +2/+2 SYNERGY ACTIVE** appears at the top.
-- Use the HUD buttons: **3D Card Replace**, **3D Models**, **Shuffle & Rebind Deck**, and **Hero Level-Up**.
+- Each card is replaced by a medieval parchment card face, and a low-poly unit stands on it.
+- **Attack:** tap one of your cards to select it (gold ring), then tap another card to attack it (red ring). Each unit has its own attack: the knight lunges with a sword, the archer looses an arrow that sticks in the target, the mage hurls a fire orb, the dragon breathes fire, the catapult lobs a boulder, and the tower fires a 3-arrow volley. Damage numbers float up, HP shields update, and a card at 0 HP is marked **DEFEATED**. Tap the selected card again to cancel.
+- Put two cards edge to edge. A gold beam connects them, and **⚡ +2/+2 SYNERGY ACTIVE** appears at the top.
+- Use the HUD buttons: **3D Card Replace**, **3D Models**, **Shuffle & Rebind Deck** (starts a new battle and restores HP), and **Hero Level-Up**.
 
 > If the camera does not start on iOS, check **Settings → Safari → Camera → Ask/Allow**, and make sure the URL starts with `https://`. A `file://` or plain `http://` URL cannot use the camera.
 
 ## Gameplay reference
 
-| Role | Hologram | Example cards |
-|---|---|---|
-| Hero | Gold faceted octahedron + floating crown ring | Kaelen, Sunsmith (#0) |
-| Landmark | Violet crystal obelisk on a pedestal | Arcane Spire (#1) |
-| Unit | Cyan dodecahedron with flapping low-poly wings | Skyclaw Griffin (#2) |
-| Spell | Magenta torus-knot energy core | Aether Bolt (#3) |
+| Unit | Model | Attack | Range |
+|---|---|---|---|
+| Knight | Armored knight, sword and cape | Lunge and sword slash | Neighbouring cards only (≤ 3.3 marker widths) |
+| Archer | Hooded ranger with bow | Arrow that sticks in the target | Any distance |
+| Mage | Robed mage, staff and orb | Glowing orb with a particle trail | Any distance |
+| Dragon | Winged dragon | Breath stream (fire, frost or poison) | Any distance |
+| Catapult | Wooden catapult | High-arc boulder, heavy impact | Not adjacent cards (≥ 2.2) |
+| Tower | Stone guard tower with a sentry | 3-arrow volley | Any distance |
+
+Damage equals the attacker's ATK. Heroes gain +1 ATK and +2 HP per level.
 
 - **Synergy:** every 150 ms the game measures world-space distances between tracked cards. Two cards whose centers are closer than 2.6 marker widths (adjacent cards are about 1.75 apart) link with a beam, and both get +2/+2. Buffed stats turn green on the card face.
-- **Shuffle & Rebind Deck:** randomly reassigns all 24 card identities across marker IDs. Every card currently on the table is guaranteed to get a new identity, along with a new texture and hologram.
-- **Hero Level-Up:** raises the hero level (LV 1 to LV 6, then back to 1). Each level adds +1 ATK and +2 HP, redraws the hero card faces live, and scales hero holograms by 16%.
+- **Shuffle & Rebind Deck:** randomly reassigns all 24 card identities across marker IDs. Every card currently on the table is guaranteed to get a new identity, along with a new texture and model. Shuffling also starts a new battle: all damage is cleared.
+- **Hero Level-Up:** raises the hero level (LV 1 to LV 6, then back to 1). Each level adds +1 ATK and +2 HP, redraws the hero card faces live, and scales hero models by 12%.
 
 ## Technical notes
 - **Marker geometry:** AR.js defaults to `patternRatio: 0.5` (set explicitly in `index.html`). The printed black border is therefore 25% of the marker width on each side, and the 4×4 grid fills the middle 50%. The marker is 1/1.75 of the card width, so the `1.75 × 2.45` AR plane exactly covers the physical card.

@@ -6,43 +6,62 @@
   'use strict';
 
   // ---------------------------------------------------------------------------
-  // Roles: each role owns a hologram style and a colour palette.
+  // Unit types. Each owns a low-poly model, an attack style and range rules.
+  // Distances are in marker widths: cards side by side are ~1.75 apart,
+  // end to end ~2.45, diagonal ~3.0.
   // ---------------------------------------------------------------------------
-  var ROLES = {
-    HERO:     { label: 'HERO',     color: '#ffc531', dark: '#5a3a00', glow: '#ffe28a', glyph: '❂' },
-    LANDMARK: { label: 'LANDMARK', color: '#a855f7', dark: '#2a0f4a', glow: '#d8b4fe', glyph: '▲' },
-    UNIT:     { label: 'UNIT',     color: '#22d3ee', dark: '#06303a', glow: '#a5f3fc', glyph: '⬢' },
-    SPELL:    { label: 'SPELL',    color: '#f43fd0', dark: '#4a0a3d', glow: '#f9a8e8', glyph: '✦' }
+  var TYPES = {
+    KNIGHT:   { label: 'KNIGHT',   color: '#6f97c4', dark: '#1c2a3c', range: 'MELEE',  reachMin: 0,   reachMax: 3.3 },
+    ARCHER:   { label: 'ARCHER',   color: '#6ea956', dark: '#1d3217', range: 'RANGED', reachMin: 0,   reachMax: Infinity },
+    MAGE:     { label: 'MAGE',     color: '#9a74f0', dark: '#251842', range: 'RANGED', reachMin: 0,   reachMax: Infinity },
+    DRAGON:   { label: 'DRAGON',   color: '#d4523c', dark: '#3b130e', range: 'RANGED', reachMin: 0,   reachMax: Infinity },
+    CATAPULT: { label: 'CATAPULT', color: '#bf874c', dark: '#382412', range: 'SIEGE',  reachMin: 2.2, reachMax: Infinity },
+    TOWER:    { label: 'TOWER',    color: '#a2a9b3', dark: '#282c33', range: 'RANGED', reachMin: 0,   reachMax: Infinity }
+  };
+
+  // Projectile / spell colours.
+  var FX = {
+    fire:   { core: '#fff2b8', glow: '#ff7417' },
+    frost:  { core: '#f0fdff', glow: '#5ccfff' },
+    arcane: { core: '#f4ebff', glow: '#a066ff' },
+    poison: { core: '#efffd6', glow: '#69d23a' },
+    storm:  { core: '#ffffff', glow: '#ffd93d' },
+    holy:   { core: '#fffbe8', glow: '#ffcf40' },
+    shadow: { core: '#dcd0ff', glow: '#6b3cff' },
+    steel:  { core: '#ffffff', glow: '#cfe2ff' },
+    stone:  { core: '#e0d3bf', glow: '#8a7a66' }
   };
 
   // ---------------------------------------------------------------------------
-  // 24-card deck. Index = default marker ID binding (marker #0 -> card 0 ...).
+  // 24-card deck. Index = default marker ID (marker #0 -> card 0 ...).
+  // The first six are one of each type, so a single printed page shows them all.
+  // hero: true cards are boosted by "Hero Level-Up".
   // ---------------------------------------------------------------------------
   var DECK = [
-    { name: 'Kaelen',     title: 'Sunsmith',         role: 'HERO',     atk: 4, hp: 7, text: 'Forges dawnlight into blades.' },
-    { name: 'Arcane',     title: 'Spire',            role: 'LANDMARK', atk: 0, hp: 9, text: 'Allies near it channel aether.' },
-    { name: 'Skyclaw',    title: 'Griffin',          role: 'UNIT',     atk: 3, hp: 4, text: 'Strikes from above the clouds.' },
-    { name: 'Aether',     title: 'Bolt',             role: 'SPELL',    atk: 5, hp: 1, text: 'A lance of raw starfire.' },
-    { name: 'Vessa',      title: 'Tidecaller',       role: 'HERO',     atk: 3, hp: 8, text: 'The sea answers her hymn.' },
-    { name: 'Gloomwater', title: 'Keep',             role: 'LANDMARK', atk: 1, hp: 8, text: 'Mist hides its garrison.' },
-    { name: 'Stormhide',  title: 'Drake',            role: 'UNIT',     atk: 4, hp: 5, text: 'Its scales hum with thunder.' },
-    { name: 'Prism',      title: 'Shield',           role: 'SPELL',    atk: 1, hp: 6, text: 'Splits every blow into light.' },
-    { name: 'Orrin',      title: 'Ashwarden',        role: 'HERO',     atk: 5, hp: 6, text: 'Walks unburnt through ruin.' },
-    { name: 'Sunken',     title: 'Observatory',      role: 'LANDMARK', atk: 0, hp: 10, text: 'Charts stars beneath the waves.' },
-    { name: 'Ironbark',   title: 'Sentinel',         role: 'UNIT',     atk: 2, hp: 7, text: 'Roots deeper than mountains.' },
-    { name: 'Chrono',     title: 'Rift',             role: 'SPELL',    atk: 3, hp: 3, text: 'Borrow a moment. Repay two.' },
-    { name: 'Lyra',       title: 'Starwright',       role: 'HERO',     atk: 4, hp: 6, text: 'Stitches constellations.' },
-    { name: 'Ember',      title: 'Citadel',          role: 'LANDMARK', atk: 2, hp: 7, text: 'Its walls never cool.' },
-    { name: 'Glasswing',  title: 'Moth',             role: 'UNIT',     atk: 2, hp: 3, text: 'Drawn to every flame.' },
-    { name: 'Starfall',   title: 'Volley',           role: 'SPELL',    atk: 6, hp: 1, text: 'The sky, briefly, is a weapon.' },
-    { name: 'Thane',      title: 'Ironvow',          role: 'HERO',     atk: 3, hp: 9, text: 'His oath outlasts his shield.' },
-    { name: 'Verdant',    title: 'Sanctum',          role: 'LANDMARK', atk: 1, hp: 9, text: 'Blooms where blood was spilled.' },
-    { name: 'Duskfang',   title: 'Prowler',          role: 'UNIT',     atk: 5, hp: 3, text: 'Hunts only at twilight.' },
-    { name: 'Mana',       title: 'Surge',            role: 'SPELL',    atk: 2, hp: 4, text: 'Overflowing, overwhelming.' },
-    { name: 'Mira',       title: 'Dawnblade',        role: 'HERO',     atk: 6, hp: 5, text: 'First light, final cut.' },
-    { name: 'Hollow',     title: 'Lighthouse',       role: 'LANDMARK', atk: 0, hp: 11, text: 'Guides lost souls home.' },
-    { name: 'Cinder',     title: 'Golem',            role: 'UNIT',     atk: 4, hp: 6, text: 'Built from a dying forge.' },
-    { name: 'Void',       title: 'Lance',            role: 'SPELL',    atk: 7, hp: 1, text: 'Pierces what light cannot.' }
+    { name: 'Sir Aldric',   title: 'Knight-Captain',   type: 'KNIGHT',   hero: true,  atk: 4, hp: 9,  fx: 'steel',  color: '#2f5fa8', text: 'Held Harrow Ford for nine days.' },
+    { name: 'Wren',         title: 'Thornwood Ranger', type: 'ARCHER',   hero: false, atk: 3, hp: 5,  fx: 'steel',  color: '#3f7a35', text: 'Never misses twice.' },
+    { name: 'Elowen',       title: 'Ember Mage',       type: 'MAGE',     hero: true,  atk: 5, hp: 5,  fx: 'fire',   color: '#b8361f', text: 'Her lessons leave scorch marks.' },
+    { name: 'Cinderwing',   title: 'Elder Dragon',     type: 'DRAGON',   hero: false, atk: 6, hp: 10, fx: 'fire',   color: '#a8281c', text: 'The mountain sleeps. It does not.' },
+    { name: 'Stonehurl',    title: 'Catapult',         type: 'CATAPULT', hero: false, atk: 5, hp: 6,  fx: 'stone',  color: '#9b6a3a', text: 'Walls are only a suggestion.' },
+    { name: 'Harrow Watch', title: 'Guard Tower',      type: 'TOWER',    hero: false, atk: 3, hp: 12, fx: 'steel',  color: '#b33a2e', text: 'Its archers never sleep.' },
+    { name: 'Dame Isolde',  title: 'Oathsworn Paladin',type: 'KNIGHT',   hero: true,  atk: 3, hp: 11, fx: 'holy',   color: '#e8e2d2', text: 'Her shield remembers every oath.' },
+    { name: 'Greywood',     title: 'Longbowmen',       type: 'ARCHER',   hero: false, atk: 4, hp: 4,  fx: 'steel',  color: '#56603a', text: 'A storm of grey feathers.' },
+    { name: 'Morwen',       title: 'Frost Witch',      type: 'MAGE',     hero: true,  atk: 4, hp: 6,  fx: 'frost',  color: '#2f6f9e', text: 'Winter comes when she calls.' },
+    { name: 'Verdigris',    title: 'Bog Wyrm',         type: 'DRAGON',   hero: false, atk: 5, hp: 11, fx: 'poison', color: '#3f7a2a', text: 'Breath like a drowned marsh.' },
+    { name: 'Ironbrace',    title: 'Fire Trebuchet',   type: 'CATAPULT', hero: false, atk: 6, hp: 5,  fx: 'fire',   color: '#7a4b26', text: 'Pitch, flame, and patience.' },
+    { name: 'Calder Keep',  title: 'Bastion Tower',    type: 'TOWER',    hero: false, atk: 2, hp: 14, fx: 'steel',  color: '#2f5fa8', text: 'Nine sieges. Nine failures.' },
+    { name: 'The Warden',   title: 'Fallen Knight',    type: 'KNIGHT',   hero: false, atk: 6, hp: 7,  fx: 'shadow', color: '#3a2a52', text: 'His oath broke. His sword did not.' },
+    { name: 'Fennick',      title: 'Scout Archer',     type: 'ARCHER',   hero: false, atk: 2, hp: 4,  fx: 'steel',  color: '#8a6a2f', text: 'First to see, first to shoot.' },
+    { name: 'Aurelian',     title: 'Storm Sage',       type: 'MAGE',     hero: true,  atk: 6, hp: 4,  fx: 'storm',  color: '#d6a51c', text: 'Speaks, and the sky answers.' },
+    { name: 'Ashmaw',       title: 'Hatchling Drake',  type: 'DRAGON',   hero: false, atk: 3, hp: 6,  fx: 'fire',   color: '#d26a1f', text: 'Small, furious, flammable.' },
+    { name: 'Grimjaw',      title: 'Mangonel',         type: 'CATAPULT', hero: false, atk: 4, hp: 7,  fx: 'stone',  color: '#6b4a2b', text: 'It chews boulders and spits them.' },
+    { name: 'Rookspire',    title: 'Watchtower',       type: 'TOWER',    hero: false, atk: 4, hp: 9,  fx: 'steel',  color: '#3f7a35', text: 'Sees the enemy a day early.' },
+    { name: 'Brother Hale', title: 'Templar',          type: 'KNIGHT',   hero: false, atk: 4, hp: 8,  fx: 'holy',   color: '#a3241c', text: 'Prays before. Never after.' },
+    { name: 'Silvan',       title: 'Elven Bowmen',     type: 'ARCHER',   hero: false, atk: 5, hp: 3,  fx: 'steel',  color: '#2e6e62', text: 'Arrows like falling leaves.' },
+    { name: 'Old Tamsin',   title: 'Hedge Witch',      type: 'MAGE',     hero: false, atk: 3, hp: 7,  fx: 'poison', color: '#4d5a2a', text: 'Mind the tea.' },
+    { name: 'Skarnvold',    title: 'Frost Wyrm',       type: 'DRAGON',   hero: false, atk: 7, hp: 9,  fx: 'frost',  color: '#7fb2cc', text: 'Where it flies, rivers stop.' },
+    { name: 'Ramshackle',   title: 'Siege Engine',     type: 'CATAPULT', hero: false, atk: 5, hp: 5,  fx: 'stone',  color: '#8a5a32', text: 'Held together by spite.' },
+    { name: 'Highgate',     title: 'Gatehouse',        type: 'TOWER',    hero: false, atk: 3, hp: 13, fx: 'steel',  color: '#6b2f7a', text: 'None pass without leave.' }
   ];
 
   // ---------------------------------------------------------------------------
@@ -105,7 +124,8 @@
   }
 
   global.AETHER_DATA = {
-    ROLES: ROLES,
+    TYPES: TYPES,
+    FX: FX,
     DECK: DECK,
     MARKER_COUNT: 24,
     bchEncode13_9: bchEncode13_9,

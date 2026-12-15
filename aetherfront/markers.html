@@ -99,8 +99,6 @@
     .band .name { font-size: 11pt; font-weight: 700; color: #222; }
     .band .role { font-size: 7.5pt; letter-spacing: .2em; font-weight: 700; }
     .band .hint { font-size: 6.5pt; color: #777; letter-spacing: .06em; }
-    .role-HERO { color: #a87900; } .role-LANDMARK { color: #7c2fc7; }
-    .role-UNIT { color: #0b8aa1; } .role-SPELL { color: #b8199a; }
 
     /* ---------- Calibration ---------- */
     .calib {
@@ -177,9 +175,9 @@
           var idStr = (id < 10 ? '0' : '') + id;
           html.push('<div class="' + cls + '">' +
             '<div class="band top"><span class="id">MARKER #' + idStr + '</span>' +
-            '<span class="name">' + esc(card.name + ' ' + card.title) + '</span></div>' +
+            '<span class="name">' + esc(card.name + ' · ' + card.title) + '</span></div>' +
             '<div class="marker">' + D.markerSVG(id) + '</div>' +
-            '<div class="band bottom"><span class="role role-' + card.role + '">' + D.ROLES[card.role].label + '</span>' +
+            '<div class="band bottom"><span class="role" style="color:' + D.TYPES[card.type].dark + '">' + D.TYPES[card.type].label + '</span>' +
             '<span class="hint">▲ top edge · keep marker flat &amp; uncovered</span></div>' +
             '</div>');
         }
