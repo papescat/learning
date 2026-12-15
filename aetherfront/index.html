@@ -116,6 +116,15 @@
       background: rgba(22,28,48,.7); border: 1px solid rgba(233,220,192,.45);
     }
     .pill[aria-pressed="false"] { opacity: .6; }
+    /* Your real hand, cut out of the camera image, drawn over the 3D cards (under the HUD) */
+    #handLayer { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 900; pointer-events: none; display: none; }
+    .fingertip {
+      position: fixed; left: 0; top: 0; width: 26px; height: 26px; border-radius: 50%; z-index: 950; pointer-events: none;
+      border: 2px solid rgba(255,255,255,.9); box-shadow: 0 0 10px rgba(140,205,255,.95), inset 0 0 6px rgba(140,205,255,.8);
+      transition: border-color .12s, box-shadow .12s;
+    }
+    .fingertip.on { border-color: #ffd36a; box-shadow: 0 0 16px #ffd36a, inset 0 0 8px #ffd36a; }
+    .fingertip[hidden] { display: none; }
     @keyframes pulse { 50% { transform: scale(1.05); box-shadow: 0 0 30px rgba(125,249,255,.95), 0 0 2px #fff inset; } }
 
     .hud-bottom {
@@ -181,7 +190,7 @@
         <span id="power">Arena Power 0 · Hero LV 1</span>
       </div>
       <div id="status">Starting camera…</div>
-      <button id="btnTouch" class="pill" type="button" aria-pressed="true">✋ Card buttons</button>
+      <button id="btnTouch" class="pill" type="button" aria-pressed="true">✋ Hand tracking</button>
       <div id="synergy" role="status" aria-live="polite" hidden>⚡ +2/+2 SYNERGY ACTIVE</div>
     </header>
     <nav class="hud-bottom" aria-label="Game controls">
@@ -1208,7 +1217,7 @@
         status = '⚔ ' + sc.name + ' is ready. Tap a target' + (T.range === 'MELEE' ? ' next to it' : T.range === 'SIEGE' ? ' farther away' : '') + ' (tap it again to cancel)';
       }
       else if (names.length === 0) status = 'Scanning… place AETHERFRONT cards in view';
-      else status = 'Tracking ' + names.length + ': ' + names.join(' · ') + (BTN.enabled ? '. Press a gold circle (or tap the screen) to attack' : TOUCH.enabled ? '. Tap a card (screen or paper) to attack' : '. Tap a card to attack');
+      else status = 'Tracking ' + names.length + ': ' + names.join(' · ') + (HAND.enabled ? '. Point at a gold circle and hold to attack' : BTN.enabled ? '. Press a gold circle (or tap the screen) to attack' : TOUCH.enabled ? '. Tap a card (screen or paper) to attack' : '. Tap a card to attack');
       var powerTxt = 'Arena Power ' + power + ' · Hero LV ' + state.heroLevel;
       var syn = state.links.length > 0;
       var key = status + '|' + powerTxt + '|' + syn + '|' + state.links.length;
@@ -1569,6 +1578,7 @@
       });
       flushTouches(now);
       buttonsFrame(now, rect, sampled);
+      handsFrame(now, rect);
     }
 
     function judgeTouch(rec, now) {
@@ -1668,7 +1678,7 @@
     //                   hold ~1 s on a hero = Hero Level-Up (the circle fills while you hold)
     // ------------------------------------------------------------------
     var BTN = {
-      enabled: true,
+      enabled: false,          // pixel-based presses (hand tracking below is the default)
       R: 0.2,                                   // radius in marker widths (~0.29 in)
       POS: [[-0.533, 0.863], [0.533, 0.863]],   // centres of the ATK seal and HP shield on the card
       PRESS_FRAC: 0.45, RELEASE_FRAC: 0.2, DELTA: 40, HOLD_MS: 1100, MAX_SPEED: 1.0,
@@ -1734,9 +1744,10 @@
     function buttonsFrame(now, rect, sampled) {
       state.records.forEach(function (rec) {
         if (!rec.btns) return;
-        var show = BTN.enabled && rec._vis;
+        var show = (BTN.enabled || HAND.enabled) && rec._vis;
         rec.btns.forEach(function (b) {
           b.mesh.visible = show;
+          if (HAND.enabled) { if (show) handVisual(rec, b, now); else b.fill.visible = false; return; }
           if (!show) { if (b.state !== 'up') releaseButton(rec, b, now, true); b.have = false; b.fill.visible = false; return; }
           if (sampled && now - rec.seenSince > 250 && rec.speed < BTN.MAX_SPEED) {
             var frac = readButton(rec, b, rect);
@@ -1799,6 +1810,233 @@
       }
     }
 
+    // ------------------------------------------------------------------
+    // Hand tracking (Google MediaPipe Hand Landmarker, runs on the phone inside the page).
+    // It finds up to two hands in the camera image and gives 21 points per hand; point 8 is the
+    // index fingertip. With that:
+    //   * a glowing dot follows your fingertip, and a circle lights up while you point at it;
+    //   * hold your fingertip on a circle (~0.45 s, the circle fills) to press it;
+    //   * your real hand is cut out of the camera image and drawn over the 3D cards, so you can
+    //     see your finger instead of it vanishing under the virtual card.
+    // A single camera cannot tell "touching" from "hovering 1 cm above", so a press is
+    // "point and hold", which is the reliable way to do it.
+    // ------------------------------------------------------------------
+    var HAND = {
+      enabled: true, status: 'off',            // off | loading | ready | failed
+      DWELL_MS: 450,                           // point-and-hold time for a press
+      LONG_MS: 1500,                           // keep holding the blue circle on a hero: level up
+      GRACE_MS: 220,                           // tracking may skip a frame; keep the hover meanwhile
+      HOVER_SCALE: 1.6, MIN_HOVER_PX: 20,      // how close the fingertip must be to a circle
+      showHand: true,
+      hands: [], runMs: 0, lastRun: 0, lastVT: -1, errors: 0, delegate: '', log: []
+    };
+    var HAND_BASE = new URL('vendor/mediapipe/', location.href).href;
+    var handLm = null;
+    var handCv = document.createElement('canvas'), handCx = handCv.getContext('2d');
+    handCv.id = 'handLayer';
+    var maskCv = handCv, maskCx = handCx;
+    var tipEls = [0, 1].map(function () {
+      var d = document.createElement('div'); d.className = 'fingertip'; d.hidden = true; return d;
+    });
+    document.body.appendChild(handCv);
+    tipEls.forEach(function (d) { document.body.appendChild(d); });
+
+    function loadHands() {
+      if (handLm || HAND.status === 'loading') return;
+      HAND.status = 'loading'; refreshModePill();
+      import(HAND_BASE + 'vision_bundle.js').then(function (mp) {
+        return mp.FilesetResolver.forVisionTasks(HAND_BASE + 'wasm').then(function (files) {
+          var make = function (delegate) {
+            HAND.delegate = delegate;
+            return mp.HandLandmarker.createFromOptions(files, {
+              baseOptions: { modelAssetPath: HAND_BASE + 'hand_landmarker.task', delegate: delegate },
+              runningMode: 'VIDEO', numHands: 2,
+              minHandDetectionConfidence: 0.5, minHandPresenceConfidence: 0.5, minTrackingConfidence: 0.5
+            });
+          };
+          return make('GPU').catch(function (e) { console.warn('Hand tracking: GPU failed, using CPU', e); return make('CPU'); });
+        });
+      }).then(function (lm) {
+        handLm = lm; HAND.status = 'ready'; refreshModePill();
+        if (HAND.enabled) toast('✋ Hand tracking ready: point your fingertip at a circle on a card and hold still', 4500);
+      }).catch(function (e) {
+        console.error('Hand tracking failed to start', e);
+        HAND.status = 'failed';
+        if (HAND.enabled) { setPaperMode('buttons'); toast('Hand tracking could not start on this phone. Switched to card buttons.', 4500); }
+      });
+    }
+
+    // Normalised camera coordinates -> screen pixels (the <video> is scaled to cover the screen).
+    function vidToScreen(lm, vr, out) { out.x = vr.left + lm.x * vr.width; out.y = vr.top + lm.y * vr.height; return out; }
+
+    var _hc = { x: 0, y: 0 }, _he = { x: 0, y: 0 }, _hw = new V3();
+    function buttonScreen(rec, b, rect, out) {
+      _hw.set(BTN.POS[b.k][0], 0.02, BTN.POS[b.k][1]).applyMatrix4(rec.obj.matrixWorld);
+      toScreen(_hw, rect, out);
+      var r = 0;
+      _hw.set(BTN.POS[b.k][0] + BTN.R, 0.02, BTN.POS[b.k][1]).applyMatrix4(rec.obj.matrixWorld);
+      toScreen(_hw, rect, _he); r += Math.hypot(_he.x - out.x, _he.y - out.y);
+      _hw.set(BTN.POS[b.k][0], 0.02, BTN.POS[b.k][1] + BTN.R).applyMatrix4(rec.obj.matrixWorld);
+      toScreen(_hw, rect, _he); r += Math.hypot(_he.x - out.x, _he.y - out.y);
+      out.r = r / 2;
+      return out;
+    }
+
+    var hover = null; // { rec, b, since, last, stage }
+    function handsFrame(now, rect) {
+      var v = arVideo();
+      if (!HAND.enabled || !handLm || !v || v.readyState < 2 || !rect) { hideHand(); hover = null; return; }
+
+      // Run the model at most every 50 ms, slower if the phone needs longer (keeps the AR smooth).
+      var interval = Math.max(50, HAND.runMs * 2.2);
+      if (now - HAND.lastRun >= interval && v.currentTime !== HAND.lastVT) {
+        HAND.lastRun = now; HAND.lastVT = v.currentTime;
+        var t0 = performance.now();
+        try {
+          var res = handLm.detectForVideo(v, now);
+          HAND.hands = (res && res.landmarks) || [];
+          HAND.errors = 0;
+        } catch (e) {
+          if (++HAND.errors === 5) { console.error('Hand tracking keeps failing', e); HAND.status = 'failed'; setPaperMode('buttons'); toast('Hand tracking stopped working. Switched to card buttons.'); }
+          HAND.hands = [];
+        }
+        HAND.runMs = HAND.runMs ? HAND.runMs * 0.8 + (performance.now() - t0) * 0.2 : performance.now() - t0;
+        HAND.seenAt = HAND.hands.length ? now : HAND.seenAt;
+      }
+
+      var vr = v.getBoundingClientRect();
+      var tips = HAND.hands.map(function (h) { return vidToScreen(h[8], vr, { x: 0, y: 0 }); });
+
+      // Which circle is a fingertip on? Nearest, within ~1.6x its radius on screen.
+      var best = null, bestScore = 1;
+      tips.forEach(function (tp, ti) {
+        state.records.forEach(function (rec) {
+          if (!rec._vis || !rec.btns) return;
+          rec.btns.forEach(function (b) {
+            buttonScreen(rec, b, rect, _hc);
+            var lim = Math.max(HAND.MIN_HOVER_PX, _hc.r * HAND.HOVER_SCALE);
+            var sc = Math.hypot(tp.x - _hc.x, tp.y - _hc.y) / lim;
+            if (sc < bestScore) { bestScore = sc; best = { rec: rec, b: b, tip: ti }; }
+          });
+        });
+      });
+
+      if (best && hover && best.b === hover.b) hover.last = now;
+      else if (best) hover = { rec: best.rec, b: best.b, since: now, last: now, stage: 0 };
+      else if (hover && now - hover.last > HAND.GRACE_MS) hover = null;
+
+      if (hover) {
+        var held = now - hover.since, rec = hover.rec, b = hover.b;
+        if (hover.stage === 0 && held >= HAND.DWELL_MS) {
+          hover.stage = 1;
+          handPress(rec, b);
+        } else if (hover.stage === 1 && b.kind === 'info' && cardFor(rec.id).hero && held >= HAND.LONG_MS) {
+          hover.stage = 2;
+          levelUp(); touchRipple(rec, 0x8ccdff, 1.8);
+          HAND.log.push({ id: rec.id, btn: 'levelup' });
+        }
+      }
+
+      // Fingertip dots
+      tipEls.forEach(function (el, i) {
+        var tp = tips[i];
+        el.hidden = !tp;
+        if (tp) {
+          el.style.transform = 'translate(' + (tp.x - 13) + 'px,' + (tp.y - 13) + 'px)';
+          el.classList.toggle('on', !!(best && best.tip === i));
+        }
+      });
+
+      drawHands(v, vr);
+    }
+
+    function handPress(rec, b) {
+      HAND.log.push({ id: rec.id, btn: b.kind });
+      if (HAND.log.length > 30) HAND.log.shift();
+      b.flash = performance.now() + 250;
+      if (b.kind === 'atk') { touchRipple(rec, 0xffd35a, 1.2); tapCard(rec); }
+      else {
+        touchRipple(rec, 0x8ccdff, 1.2);
+        if (state.selected) { state.selected = null; toast('Stand down: attack cancelled'); }
+        else toast('📜 ' + cardInfo(rec) + (cardFor(rec.id).hero ? ' · keep holding to level up' : ''), 4200);
+      }
+      hudCache = ''; updateHud();
+    }
+
+    // Circle looks while hand tracking is on (called from buttonsFrame for each visible circle).
+    function handVisual(rec, b, now) {
+      var on = hover && hover.b === b;
+      var p = 0, col = b.kind === 'atk' ? 0xffd36a : 0x8ccdff;
+      if (on) {
+        var held = now - hover.since;
+        if (hover.stage === 0) p = held / HAND.DWELL_MS;
+        else if (hover.stage === 1 && b.kind === 'info' && cardFor(rec.id).hero) { p = (held - HAND.DWELL_MS) / (HAND.LONG_MS - HAND.DWELL_MS); col = 0xffffff; }
+        else p = 1;
+      }
+      var flashing = b.flash > now;
+      b.fill.visible = on || flashing;
+      b.fill.material.color.setHex(col);
+      b.fill.scale.setScalar(flashing && !on ? 1 : Math.max(0.12, Math.min(1, p)));
+      b.mesh.material.opacity = on ? 1 : 0.8;
+      b.mesh.scale.setScalar(on ? 1.15 + 0.05 * Math.sin(now / 90) : 1);
+    }
+
+    // Draw the real hand over the 3D content: a hand-shaped mask from the 21 points, filled with
+    // the live camera picture.
+    var CHAINS = [[0, 1, 2, 3, 4], [0, 5, 6, 7, 8], [9, 10, 11, 12], [13, 14, 15, 16], [0, 17, 18, 19, 20], [5, 9, 13, 17]];
+    var PALM = [0, 1, 2, 5, 9, 13, 17];
+    function hideHand() {
+      if (handCv.style.display !== 'none') handCv.style.display = 'none';
+      tipEls.forEach(function (el) { el.hidden = true; });
+    }
+    function drawHands(v, vr) {
+      if (!HAND.showHand || !HAND.hands.length || !state.showCards && !state.showModels) { handCv.style.display = 'none'; return; }
+      var W = window.innerWidth, H = window.innerHeight;
+      if (handCv.width !== W || handCv.height !== H) { handCv.width = W; handCv.height = H; }
+      handCv.style.display = 'block';
+      maskCx.setTransform(1, 0, 0, 1, 0, 0);
+      maskCx.globalCompositeOperation = 'source-over';
+      maskCx.clearRect(0, 0, W, H);
+      maskCx.fillStyle = maskCx.strokeStyle = '#000';
+      maskCx.lineCap = maskCx.lineJoin = 'round';
+      maskCx.shadowColor = '#000'; maskCx.shadowBlur = 6;
+      HAND.hands.forEach(function (h) {
+        var P = h.map(function (lm) { return vidToScreen(lm, vr, { x: 0, y: 0 }); });
+        var fw = Math.hypot(P[5].x - P[9].x, P[5].y - P[9].y) * 1.25 + 4; // finger width (+ room for lag)
+        maskCx.lineWidth = fw;
+        CHAINS.forEach(function (ch) {
+          maskCx.beginPath(); maskCx.moveTo(P[ch[0]].x, P[ch[0]].y);
+          for (var i = 1; i < ch.length; i++) maskCx.lineTo(P[ch[i]].x, P[ch[i]].y);
+          maskCx.stroke();
+        });
+        maskCx.beginPath(); maskCx.moveTo(P[PALM[0]].x, P[PALM[0]].y);
+        for (var i = 1; i < PALM.length; i++) maskCx.lineTo(P[PALM[i]].x, P[PALM[i]].y);
+        maskCx.closePath(); maskCx.fill(); maskCx.stroke();
+        // wrist and forearm, continuing away from the fingers
+        var dx = P[0].x - P[9].x, dy = P[0].y - P[9].y;
+        maskCx.lineWidth = Math.hypot(P[5].x - P[17].x, P[5].y - P[17].y) * 1.1;
+        maskCx.beginPath(); maskCx.moveTo(P[0].x, P[0].y); maskCx.lineTo(P[0].x + dx * 2.5, P[0].y + dy * 2.5); maskCx.stroke();
+      });
+      maskCx.shadowBlur = 0;
+      maskCx.globalCompositeOperation = 'source-in';
+      try { maskCx.drawImage(v, vr.left, vr.top, vr.width, vr.height); } catch (e) { handCv.style.display = 'none'; }
+    }
+
+    // Paper controls: hand tracking → card buttons (pixels) → cover taps → off
+    var PAPER_MODES = ['hand', 'buttons', 'cover', 'off'];
+    function paperMode() { return HAND.enabled ? 'hand' : BTN.enabled ? 'buttons' : TOUCH.enabled ? 'cover' : 'off'; }
+    function setPaperMode(m) {
+      HAND.enabled = m === 'hand'; BTN.enabled = m === 'buttons'; TOUCH.enabled = m === 'cover';
+      if (HAND.enabled && cameraReady) loadHands();
+      refreshModePill(); hudCache = ''; updateHud();
+    }
+    function refreshModePill() {
+      var el = $('btnTouch'), m = paperMode(); if (!el) return;
+      el.textContent = m === 'hand' ? '✋ Hand tracking' + (HAND.status === 'loading' ? ' (loading…)' : HAND.status === 'failed' ? ' (unavailable)' : '')
+        : m === 'buttons' ? '✋ Card buttons' : m === 'cover' ? '✋ Cover taps' : '✋ Paper controls: OFF';
+      el.setAttribute('aria-pressed', m === 'off' ? 'false' : 'true');
+    }
+
     AFRAME.registerComponent('aether-game', {
       init: function () {
         var scene = this.el;
@@ -1820,14 +2058,13 @@
         $('btnShuffle').addEventListener('click', shuffleDeck);
         // Paper controls: card buttons → cover-the-barcode taps → off
         $('btnTouch').addEventListener('click', function () {
-          var mode = BTN.enabled ? 'cover' : TOUCH.enabled ? 'off' : 'buttons';
-          BTN.enabled = mode === 'buttons'; TOUCH.enabled = mode === 'cover';
-          this.textContent = mode === 'buttons' ? '✋ Card buttons' : mode === 'cover' ? '✋ Cover taps' : '✋ Paper controls: OFF';
-          this.setAttribute('aria-pressed', mode === 'off' ? 'false' : 'true');
-          toast(mode === 'buttons' ? 'Card buttons: press the gold circle (attack seal) to attack, the blue circle (shield) for info · hold it on a hero to level up'
+          var mode = PAPER_MODES[(PAPER_MODES.indexOf(paperMode()) + 1) % PAPER_MODES.length];
+          if (mode === 'hand' && HAND.status === 'failed') mode = 'buttons';
+          setPaperMode(mode);
+          toast(mode === 'hand' ? 'Hand tracking: point your fingertip at a circle and hold still. Gold = attack, blue = info (hold longer on a hero to level up)'
+              : mode === 'buttons' ? 'Card buttons: press the gold circle (attack seal) to attack, the blue circle (shield) for info · hold it on a hero to level up'
               : mode === 'cover' ? 'Cover taps: touch the barcode · tap = select / attack · double = info · triple = hero level-up · hold = stand down'
               : 'Paper controls off: tap the screen', 5200);
-          hudCache = ''; updateHud();
         });
         $('btnLevel').addEventListener('click', levelUp);
       },
@@ -1908,6 +2145,7 @@
       if (v && v.readyState >= 2 && v.videoWidth > 0) {
         cameraReady = true;
         clearInterval(readyPoll);
+        if (HAND.enabled) loadHands();
         syncArOrientation();
         hudCache = '';
         updateHud();
@@ -1923,7 +2161,8 @@
     window.AETHERFRONT = {
       state: state, shuffleDeck: shuffleDeck, levelUp: levelUp, cardFor: cardFor, statsFor: statsFor,
       attack: function (a, b) { var ra = recOf(a), rb = recOf(b); var r = canAttack(ra, rb); if (r.ok) attack(ra, rb); return r; },
-      touch: TOUCH, btn: BTN,
+      touch: TOUCH, btn: BTN, hand: HAND,
+      btnScreen: function (id, k) { var rec = recOf(id); return buttonScreen(rec, rec.btns[k], sceneCanvasRect(), { x: 0, y: 0 }); },
       btnVideo: function (id, k) {
         var rec = recOf(id), rect = sceneCanvasRect(), v = arVideo(), vr = v.getBoundingClientRect();
         var w = new V3(BTN.POS[k][0], 0.02, BTN.POS[k][1]).applyMatrix4(rec.obj.matrixWorld), o = toScreen(w, rect, { x: 0, y: 0 });

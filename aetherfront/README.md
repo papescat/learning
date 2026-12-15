@@ -7,6 +7,7 @@ aetherfront/
 ├── index.html    ← the AR game (camera, 24 tracked cards, HUD, synergy loop)
 ├── markers.html  ← printable sheet: 24 poker-size cards with markers 0–23 + 2" calibration bar
 ├── deck.js       ← shared card roster + the 4x4_BCH_13_9_3 marker encoder
+├── vendor/mediapipe/ ← MediaPipe Tasks Vision 1.4.0 + hand_landmarker.task (Apache-2.0)
 └── README.md
 ```
 
@@ -27,12 +28,16 @@ Pick one:
 Open the HTTPS URL on the phone and tap **Allow** when Safari asks for the camera. If a "Start camera" button appears, tap it. Lay cards flat on a well-lit table and point the camera at them from about 30–60 cm.
 - Each card is replaced by a medieval parchment card face, and a low-poly unit stands on it.
 - **Attack:** tap one of your cards to select it (gold ring), then tap another card to attack it (red ring). Each unit has its own attack: the knight lunges with a sword, the archer looses an arrow that sticks in the target, the mage hurls a fire orb, the dragon breathes fire, the catapult lobs a boulder, and the tower fires a 3-arrow volley. Damage numbers float up, HP shields update, and a card at 0 HP is marked **DEFEATED**. Tap the selected card again to cancel.
-- **Card buttons** (default): every card shows two see-through circles on its bottom strip, below the barcode. Press them on the paper with a fingertip. The barcode is never covered, so the card stays tracked.
-  - **Gold circle** (over the attack seal): select this card, attack it with the selected card, or cancel.
-  - **Blue circle** (over the health shield): a quick press shows the card's info, or cancels the selected attack. Hold it about a second on a **hero** card and the circle fills up, then Hero Level-Up.
+- **Hand tracking** (default): Google's MediaPipe Hand Landmarker runs in the page and finds your hands in the camera image. Every card has two see-through circles on its bottom strip:
+  - **Gold circle** (over the attack seal): point your fingertip at it and hold still for about half a second to select the card, attack it, or cancel.
+  - **Blue circle** (over the health shield): point and hold to show the card's info, or to cancel a selected attack. On a **hero**, keep holding for about 1.5 s to level up.
 
-  How it works: each button watches 15 camera pixels that move with the card and learns what the empty button looks like. When most of them change, a finger is on it. When your arm crosses other cards' buttons on the way, only the button farthest up the screen (where your fingertip is) counts.
-- The **✋** pill under the status line switches between **Card buttons**, **Cover taps** (touch the barcode itself: tap = select/attack, double = info, triple = hero level-up, hold = stand down) and **off** (screen taps only).
+  A glowing dot follows your fingertip and turns gold over a circle, and the circle fills while you hold. Your real hand is cut out of the camera picture and drawn over the 3D cards, so it doesn't vanish under them. The first load downloads about 22 MB (engine and model, served from `vendor/mediapipe/`); after that the browser caches it. Keep most of your hand in view: the model needs to see the hand, not just a fingertip.
+- The **✋** pill under the status line cycles through:
+  - **Hand tracking**.
+  - **Card buttons**: a camera-pixel check under each circle, no model.
+  - **Cover taps**: touch the barcode itself; tap = select/attack, double = info, triple = hero level-up, hold = stand down.
+  - **Off**: screen taps only, which always work.
 - Put two cards edge to edge. A gold beam connects them, and **⚡ +2/+2 SYNERGY ACTIVE** appears at the top.
 - Use the HUD buttons: **3D Card Replace**, **3D Models**, **Shuffle & Rebind Deck** (starts a new battle and restores HP), and **Hero Level-Up**.
 
