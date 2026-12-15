@@ -27,6 +27,13 @@ Pick one:
 Open the HTTPS URL on the phone and tap **Allow** when Safari asks for the camera. If a "Start camera" button appears, tap it. Lay cards flat on a well-lit table and point the camera at them from about 30–60 cm.
 - Each card is replaced by a medieval parchment card face, and a low-poly unit stands on it.
 - **Attack:** tap one of your cards to select it (gold ring), then tap another card to attack it (red ring). Each unit has its own attack: the knight lunges with a sword, the archer looses an arrow that sticks in the target, the mage hurls a fire orb, the dragon breathes fire, the catapult lobs a boulder, and the tower fires a 3-arrow volley. Damage numbers float up, HP shields update, and a card at 0 HP is marked **DEFEATED**. Tap the selected card again to cancel.
+- **Tap the paper cards** (the **✋ Paper taps** switch, on by default): touch a printed card with your fingertip instead of the screen. A gold ripple shows the touch registered.
+  - **Tap:** select / attack / cancel, the same as tapping the screen.
+  - **Double tap:** show the card's stats and range.
+  - **Triple tap:** Hero Level-Up.
+  - **Hold** (cover the marker for about a second, then lift): stand down (cancel the selected attack), or show the card's info.
+
+  How it works: your fingertip hides the barcode, so the camera briefly loses that card. That only counts as a touch if the view was steady, the card comes back in the same spot, other cards stayed tracked, and the camera pixels where the card was really changed (a tracking flicker leaves the marker looking the same). When your arm crosses several cards at once, only the card your fingertip reached (the one farthest up the screen) counts.
 - Put two cards edge to edge. A gold beam connects them, and **⚡ +2/+2 SYNERGY ACTIVE** appears at the top.
 - Use the HUD buttons: **3D Card Replace**, **3D Models**, **Shuffle & Rebind Deck** (starts a new battle and restores HP), and **Hero Level-Up**.
 

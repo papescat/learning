@@ -110,6 +110,12 @@
       animation: pulse 1.1s ease-in-out infinite;
     }
     #synergy[hidden] { display: none; }
+    .pill {
+      pointer-events: auto; font: 700 11px/1 inherit; font-family: inherit; letter-spacing: .04em;
+      padding: 6px 11px; border-radius: 999px; color: #e9dcc0;
+      background: rgba(22,28,48,.7); border: 1px solid rgba(233,220,192,.45);
+    }
+    .pill[aria-pressed="false"] { opacity: .6; }
     @keyframes pulse { 50% { transform: scale(1.05); box-shadow: 0 0 30px rgba(125,249,255,.95), 0 0 2px #fff inset; } }
 
     .hud-bottom {
@@ -175,6 +181,7 @@
         <span id="power">Arena Power 0 · Hero LV 1</span>
       </div>
       <div id="status">Starting camera…</div>
+      <button id="btnTouch" class="pill" type="button" aria-pressed="true">✋ Paper taps: ON</button>
       <div id="synergy" role="status" aria-live="polite" hidden>⚡ +2/+2 SYNERGY ACTIVE</div>
     </header>
     <nav class="hud-bottom" aria-label="Game controls">
@@ -1139,7 +1146,10 @@
           model: null, popStart: -1, levelPulse: -1, wasVisible: false,
           wPos: new V3(), wUp: new V3(0, 1, 0), wScale: 1,
           yaw: 0, lunge: new V3(), damage: 0, dead: false, fallP: 0, hit: null, busy: false, faceTarget: null,
-          ringSel: ring(0xffd35a), ringTgt: ring(0xff4a3a)
+          ringSel: ring(0xffd35a), ringTgt: ring(0xff4a3a),
+          // physical-touch tracking
+          seenSince: 0, lostAt: 0, lost: null, reappearGap: Infinity, scr: { x: 0, y: 0 }, scrT: 0, speed: 0,
+          grid: null, tapN: 0, tapTimer: null
         };
         rec.holoEl.object3D.add(rec.ringSel, rec.ringTgt);
         state.records.set(id, rec);
@@ -1176,7 +1186,8 @@
       state.links = links;
       state.buffed = buffed;
 
-      if (state.selected && !state.selected.obj.visible) state.selected = null;
+      // Keep the selection while a finger briefly covers the card; drop it once the card is really gone.
+      if (state.selected && !state.selected.obj.visible && performance.now() - state.selected.lostAt > 2500) state.selected = null;
       state.active.forEach(function (obj, id) { ensureTexture(recOf(id)); });
       updateHud();
     }
@@ -1196,7 +1207,7 @@
         status = '⚔ ' + sc.name + ' is ready. Tap a target' + (T.range === 'MELEE' ? ' next to it' : T.range === 'SIEGE' ? ' farther away' : '') + ' (tap it again to cancel)';
       }
       else if (names.length === 0) status = 'Scanning… place AETHERFRONT cards in view';
-      else status = 'Tracking ' + names.length + ': ' + names.join(' · ') + '. Tap a card to attack';
+      else status = 'Tracking ' + names.length + ': ' + names.join(' · ') + (TOUCH.enabled ? '. Tap a card (screen or paper) to attack' : '. Tap a card to attack');
       var powerTxt = 'Arena Power ' + power + ' · Hero LV ' + state.heroLevel;
       var syn = state.links.length > 0;
       var key = status + '|' + powerTxt + '|' + syn + '|' + state.links.length;
@@ -1210,11 +1221,11 @@
     }
 
     var toastTimer = null;
-    function toast(msg) {
+    function toast(msg, ms) {
       var t = $('toast');
       t.textContent = msg; t.classList.add('show');
       clearTimeout(toastTimer);
-      toastTimer = setTimeout(function () { t.classList.remove('show'); }, 2400);
+      toastTimer = setTimeout(function () { t.classList.remove('show'); }, ms || 2400);
     }
 
     function setToggle(btn, label, on) {
@@ -1300,8 +1311,13 @@
     }
 
     function onTap(x, y) {
-      var hit = pickCard(x, y), sel = state.selected;
-      if (!hit) { if (sel) { state.selected = null; toast('Attack cancelled'); } hudCache = ''; updateHud(); return; }
+      var hit = pickCard(x, y);
+      if (!hit) { if (state.selected) { state.selected = null; toast('Attack cancelled'); } hudCache = ''; updateHud(); return; }
+      tapCard(hit);
+    }
+    // One tap on a card, from the screen or from a finger on the paper card.
+    function tapCard(hit) {
+      var sel = state.selected;
       if (!sel) {
         if (hit.dead) toast(cardFor(hit.id).name + ' is defeated. Tap Shuffle for a new battle');
         else if (hit.busy) toast(cardFor(hit.id).name + ' is still attacking…');
@@ -1411,6 +1427,231 @@
       if (tgtOk) rec.ringTgt.material.opacity = 0.45 + 0.4 * (0.5 + 0.5 * Math.sin(t * 8));
     }
 
+    // ------------------------------------------------------------------
+    // Physical card taps: touch the paper card itself, the phone is only the window.
+    //
+    // A fingertip on the paper hides the barcode, so the camera loses that card for a moment.
+    // Cards also drop out by themselves (glare, blur, a shaky phone), so a loss only counts as a
+    // touch when all of these hold:
+    //   * the card had been steadily tracked before it vanished, and the view was not moving;
+    //   * it comes back in the same place on screen (the card was not picked up or the phone moved);
+    //   * other cards on the table stayed tracked meanwhile (if there were any);
+    //   * the camera pixels where the card was really changed: something covered it.
+    //     A flicker leaves the black-and-white square looking the same; a finger does not.
+    // Short cover = tap, ~1 s cover = hold. Taps 0.45 s apart combine into double / triple taps.
+    // ------------------------------------------------------------------
+    var TOUCH = {
+      enabled: true,
+      TAP_MAX: 650, HOLD_MAX: 3500, MIN_GAP: 40, MIN_STABLE: 300, COMBO_MS: 450,
+      MAX_SPEED: 0.6,          // px/ms of the card on screen just before it vanished
+      CHANGE_MIN: 0.08,        // share of sample points that must change for "covered"
+      LUMA_DELTA: 42,
+      log: []                  // recent decisions, for debugging from the console
+    };
+    var GRID_N = 7, GRID_R = 0.42; // sample grid over the printed marker (marker = 1 unit wide)
+    var sampCv = document.createElement('canvas');
+    var sampCtx = sampCv.getContext('2d', { willReadFrequently: true });
+    var samp = { data: null, w: 0, h: 0, at: 0, vr: null };
+    var _g = new V3(), _sc = { x: 0, y: 0 };
+
+    function sceneCanvasRect() {
+      var sc = document.querySelector('a-scene');
+      return sc && sc.canvas ? sc.canvas.getBoundingClientRect() : null;
+    }
+    function toScreen(v, rect, out) {
+      var cam = document.querySelector('a-scene').camera;
+      _p.copy(v).project(cam);
+      out.x = rect.left + (_p.x + 1) / 2 * rect.width;
+      out.y = rect.top + (1 - _p.y) / 2 * rect.height;
+      return out;
+    }
+    // Grab a small copy of the camera frame (240 px wide) for pixel checks.
+    function grabFrame(now) {
+      var v = arVideo();
+      if (!v || v.readyState < 2 || !v.videoWidth) return false;
+      var w = 240, h = Math.round(240 * v.videoHeight / v.videoWidth);
+      if (sampCv.width !== w || sampCv.height !== h) { sampCv.width = w; sampCv.height = h; }
+      try {
+        sampCtx.drawImage(v, 0, 0, w, h);
+        samp.data = sampCtx.getImageData(0, 0, w, h).data;
+      } catch (e) { return false; }
+      samp.w = w; samp.h = h; samp.at = now; samp.vr = v.getBoundingClientRect();
+      return true;
+    }
+    function lumaAt(ix) { var d = samp.data; return 0.299 * d[ix] + 0.587 * d[ix + 1] + 0.114 * d[ix + 2]; }
+    // Remember what the marker looks like now: a GRID_N x GRID_N grid of pixel positions + brightness.
+    function snapshotGrid(rec, rect) {
+      var vr = samp.vr; if (!vr || !vr.width) return;
+      var g = rec.grid || (rec.grid = { idx: new Int32Array(GRID_N * GRID_N), lum: new Float32Array(GRID_N * GRID_N), ok: false });
+      var ok = true;
+      for (var r = 0; r < GRID_N; r++) for (var c = 0; c < GRID_N; c++) {
+        var lx = -GRID_R + 2 * GRID_R * c / (GRID_N - 1), lz = -GRID_R + 2 * GRID_R * r / (GRID_N - 1);
+        _g.set(lx, 0, lz).applyMatrix4(rec.obj.matrixWorld);
+        toScreen(_g, rect, _sc);
+        var px = Math.round((_sc.x - vr.left) / vr.width * samp.w), py = Math.round((_sc.y - vr.top) / vr.height * samp.h);
+        if (px < 0 || py < 0 || px >= samp.w || py >= samp.h) { ok = false; px = py = 0; }
+        var ix = (py * samp.w + px) * 4, k = r * GRID_N + c;
+        g.idx[k] = ix; g.lum[k] = lumaAt(ix);
+      }
+      // A useful snapshot has contrast (black border + white cells); otherwise do not judge from it.
+      var mn = 255, mx = 0;
+      for (var i = 0; i < g.lum.length; i++) { mn = Math.min(mn, g.lum[i]); mx = Math.max(mx, g.lum[i]); }
+      g.ok = ok && mx - mn > 50;
+    }
+    // Share of grid points that now look different from the snapshot. A point only counts if it
+    // also differs from its snapshot neighbours, so a pixel or two of shake is not a "change".
+    function changedShare(rec) {
+      var g = rec.grid; if (!g || !g.ok) return 0;
+      var changed = 0, n = GRID_N * GRID_N, D = TOUCH.LUMA_DELTA;
+      for (var r = 0; r < GRID_N; r++) for (var c = 0; c < GRID_N; c++) {
+        var k = r * GRID_N + c, now = lumaAt(g.idx[k]);
+        if (Math.abs(now - g.lum[k]) < D) continue;
+        var near = false;
+        if (c > 0 && Math.abs(now - g.lum[k - 1]) < D) near = true;
+        if (c < GRID_N - 1 && Math.abs(now - g.lum[k + 1]) < D) near = true;
+        if (r > 0 && Math.abs(now - g.lum[k - GRID_N]) < D) near = true;
+        if (r < GRID_N - 1 && Math.abs(now - g.lum[k + GRID_N]) < D) near = true;
+        if (!near) changed++;
+      }
+      return changed / n;
+    }
+
+    var lastSnap = 0;
+    function touchFrame(now, visCount) {
+      var rect = sceneCanvasRect();
+      if (!rect || !cameraReady) return;
+      var gapping = false, justLost = false;
+      state.records.forEach(function (rec) {
+        if (!rec._vis && rec.wasVisible) {
+          justLost = true;
+          // Just vanished: remember where and how.
+          rec.lostAt = now;
+          rec.lost = { x: rec.scr.x, y: rec.scr.y, speed: rec.speed, stable: now - rec.seenSince,
+                       others: visCount, noOthers: 0, last: now, change: 0, snapAge: now - lastSnap };
+          rec.scrT = 0;
+        }
+        if (!rec._vis && rec.lostAt > 0 && rec.lost && now - rec.lostAt < TOUCH.HOLD_MAX) gapping = true;
+      });
+
+      // Camera pixels: snapshot visible cards a few times a second; check hidden ones every frame or two.
+      if (TOUCH.enabled && (gapping || (visCount > 0 && now - lastSnap > 140)) && (justLost || now - samp.at > 45) && grabFrame(now)) {
+        state.records.forEach(function (rec) {
+          if (rec._vis) return;
+          if (rec.lostAt > 0 && rec.lost) rec.lost.change = Math.max(rec.lost.change, changedShare(rec));
+        });
+        if (now - lastSnap > 140) {
+          lastSnap = now;
+          state.records.forEach(function (rec) { if (rec._vis && now - rec.seenSince > 120) snapshotGrid(rec, rect); });
+        }
+      }
+
+      state.records.forEach(function (rec) {
+        if (rec._vis) {
+          toScreen(rec.wPos, rect, _sc);
+          if (rec.scrT) {
+            var dtm = now - rec.scrT;
+            if (dtm > 0) rec.speed = rec.speed * 0.7 + 0.3 * Math.hypot(_sc.x - rec.scr.x, _sc.y - rec.scr.y) / dtm;
+          } else rec.speed = 0;
+          rec.scr.x = _sc.x; rec.scr.y = _sc.y; rec.scrT = now;
+          if (!rec.wasVisible) {
+            rec.reappearGap = rec.lostAt > 0 ? now - rec.lostAt : Infinity;
+            if (TOUCH.enabled && rec.lost && rec.lostAt > 0) judgeTouch(rec, now);
+            rec.lostAt = 0; rec.lost = null; rec.seenSince = now;
+          }
+        } else if (rec.lostAt > 0 && rec.lost) {
+          var L = rec.lost, step = now - L.last; L.last = now;
+          if (L.others > 0 && visCount === 0) L.noOthers += step;
+        }
+      });
+      flushTouches(now);
+    }
+
+    function judgeTouch(rec, now) {
+      var L = rec.lost, gap = rec.reappearGap;
+      var lim = Math.max(45, 0.08 * Math.min(window.innerWidth, window.innerHeight));
+      var moved = Math.hypot(rec.scr.x - L.x, rec.scr.y - L.y);
+      var why = null;
+      if (gap < TOUCH.MIN_GAP) why = 'flicker';
+      else if (gap > TOUCH.HOLD_MAX) why = 'gone too long';
+      else if (L.stable < TOUCH.MIN_STABLE) why = 'not steady before';
+      else if (L.speed > TOUCH.MAX_SPEED) why = 'view was moving';
+      else if (moved > lim) why = 'came back elsewhere';
+      else if (L.others > 0 && L.noOthers > 200) why = 'whole view lost';
+      else if (L.change < TOUCH.CHANGE_MIN) why = 'nothing covered it';
+      var kind = why ? null : gap <= TOUCH.TAP_MAX ? 'tap' : 'hold';
+      TOUCH.log.push({ id: rec.id, gap: Math.round(gap), moved: Math.round(moved), speed: +L.speed.toFixed(2),
+                       change: +L.change.toFixed(2), others: L.others, result: kind || why });
+      if (TOUCH.log.length > 30) TOUCH.log.shift();
+      if (kind) pending.push({ rec: rec, kind: kind, from: rec.lostAt, to: now, y: rec.scr.y });
+    }
+
+    // Reaching for a far card, your hand and arm also cover the cards in between, and those count
+    // as "covered" too. So covers that overlap in time are grouped, and only the card the
+    // fingertip reached wins: the one farthest up the screen (your arm comes in from your side).
+    var pending = [];
+    function flushTouches(now) {
+      if (!pending.length) return;
+      var end = 0;
+      pending.forEach(function (c) { end = Math.max(end, c.to); });
+      var waiting = false;
+      state.records.forEach(function (rec) {
+        if (!rec._vis && rec.lostAt > 0 && rec.lost && rec.lostAt <= end && now - rec.lostAt < TOUCH.HOLD_MAX) waiting = true;
+      });
+      if (waiting || now - end < 90) return; // a covered card may still come back; wait for it
+      pending.sort(function (a, b) { return a.from - b.from; });
+      var groups = [];
+      pending.forEach(function (c) {
+        var g = groups[groups.length - 1];
+        if (g && c.from <= g.to) { g.items.push(c); g.to = Math.max(g.to, c.to); }
+        else groups.push({ to: c.to, items: [c] });
+      });
+      pending = [];
+      groups.forEach(function (g) {
+        var win = g.items.reduce(function (a, b) { return b.y < a.y ? b : a; });
+        if (g.items.length > 1) TOUCH.log.push({ id: win.rec.id, result: 'picked fingertip card over ' + g.items.filter(function (c) { return c !== win; }).map(function (c) { return c.rec.id; }).join(',') });
+        if (win.kind === 'tap') registerTap(win.rec);
+        else { clearTimeout(win.rec.tapTimer); win.rec.tapN = 0; touchRipple(win.rec, 0x7fc8ff, 1.5); paperCommand(win.rec, 'hold'); }
+      });
+    }
+
+    function registerTap(rec) {
+      rec.tapN++;
+      touchRipple(rec, 0xffd35a, 1 + 0.2 * rec.tapN);
+      clearTimeout(rec.tapTimer);
+      if (rec.tapN >= 3) { rec.tapN = 0; paperCommand(rec, 3); return; }
+      rec.tapTimer = setTimeout(function () { var n = rec.tapN; rec.tapN = 0; paperCommand(rec, n); }, TOUCH.COMBO_MS);
+    }
+
+    function touchRipple(rec, color, size) {
+      var m = ring(color);
+      m.visible = true;
+      rec.holoEl.object3D.add(m);
+      addTask(0, 480, function (p) {
+        m.scale.setScalar(0.5 + p * size);
+        m.material.opacity = 0.95 * (1 - p);
+        if (p >= 1) { rec.holoEl.object3D.remove(m); m.material.dispose(); }
+      });
+    }
+
+    function cardInfo(rec) {
+      var c = cardFor(rec.id), T = TYPES[c.type], st = statsFor(rec.id);
+      var reach = T.reachMax < 50 ? 'neighbouring cards only' : T.reachMin > 0 ? 'not adjacent cards' : 'any distance';
+      return c.name + ' · ' + c.title + ' — ' + T.label + (c.hero ? ' (hero)' : '') +
+        ' · ATK ' + st.atk + ' · HP ' + st.hp + '/' + st.maxHp + ' · hits ' + reach + (st.dead ? ' · DEFEATED' : '');
+    }
+
+    function paperCommand(rec, what) {
+      if (!rec.obj.visible && performance.now() - rec.lostAt > 2500) return; // card left the table
+      if (what === 1) tapCard(rec);
+      else if (what === 2) toast('📜 ' + cardInfo(rec), 4200);
+      else if (what === 3) levelUp();
+      else if (what === 'hold') {
+        if (state.selected) { state.selected = null; toast('Stand down: attack cancelled'); }
+        else toast('📜 ' + cardInfo(rec), 4200);
+      }
+      hudCache = ''; updateHud();
+    }
+
     AFRAME.registerComponent('aether-game', {
       init: function () {
         var scene = this.el;
@@ -1430,17 +1671,29 @@
           state.showModels = !state.showModels; setToggle(this, '3D Models', state.showModels); applyVisibility();
         });
         $('btnShuffle').addEventListener('click', shuffleDeck);
+        $('btnTouch').addEventListener('click', function () {
+          TOUCH.enabled = !TOUCH.enabled;
+          this.textContent = '✋ Paper taps: ' + (TOUCH.enabled ? 'ON' : 'OFF');
+          this.setAttribute('aria-pressed', TOUCH.enabled ? 'true' : 'false');
+          toast(TOUCH.enabled ? 'Tap the paper cards: tap = select / attack · double = info · triple = hero level-up · hold = stand down' : 'Paper taps off', 5000);
+        });
         $('btnLevel').addEventListener('click', levelUp);
       },
       tick: function (time, dt) {
         if (!this.ready) return;
         var t = time / 1000, now = performance.now();
+        var visCount = 0;
         state.records.forEach(function (rec) {
-          var vis = rec.obj.visible && guardPose(rec);
-          if (vis) refreshWorld(rec);
+          rec._vis = rec.obj.visible && guardPose(rec);
+          if (rec._vis) { refreshWorld(rec); visCount++; }
+        });
+        touchFrame(now, visCount);
+        state.records.forEach(function (rec) {
+          var vis = rec._vis;
           if (vis && !rec.wasVisible) {
             ensureTexture(rec);           // first frame of a newly found card: draw immediately
-            rec.popStart = now;           // and pop its model in
+            // Pop its model in, unless it was only hidden for a moment (a finger tap, a flicker).
+            if (!(rec.reappearGap < 1500)) rec.popStart = now;
           }
           rec.wasVisible = vis;
           if (!vis || !rec.model) return;
@@ -1518,6 +1771,8 @@
     window.AETHERFRONT = {
       state: state, shuffleDeck: shuffleDeck, levelUp: levelUp, cardFor: cardFor, statsFor: statsFor,
       attack: function (a, b) { var ra = recOf(a), rb = recOf(b); var r = canAttack(ra, rb); if (r.ok) attack(ra, rb); return r; },
+      touch: TOUCH,
+      paperTap: function (id) { registerTap(recOf(id)); },
       pickCard: function (x, y) { var r = pickCard(x, y); return r ? r.id : null; },
       screenPos: function (id) {
         var rec = recOf(id), scene = document.querySelector('a-scene'), rect = scene.canvas.getBoundingClientRect();
