@@ -181,7 +181,7 @@
         <span id="power">Arena Power 0 · Hero LV 1</span>
       </div>
       <div id="status">Starting camera…</div>
-      <button id="btnTouch" class="pill" type="button" aria-pressed="true">✋ Paper taps: ON</button>
+      <button id="btnTouch" class="pill" type="button" aria-pressed="true">✋ Card buttons</button>
       <div id="synergy" role="status" aria-live="polite" hidden>⚡ +2/+2 SYNERGY ACTIVE</div>
     </header>
     <nav class="hud-bottom" aria-label="Game controls">
@@ -1154,6 +1154,7 @@
         rec.holoEl.object3D.add(rec.ringSel, rec.ringTgt);
         state.records.set(id, rec);
         attachModel(rec, false);
+        makeButtons(rec);
       });
     }
 
@@ -1207,7 +1208,7 @@
         status = '⚔ ' + sc.name + ' is ready. Tap a target' + (T.range === 'MELEE' ? ' next to it' : T.range === 'SIEGE' ? ' farther away' : '') + ' (tap it again to cancel)';
       }
       else if (names.length === 0) status = 'Scanning… place AETHERFRONT cards in view';
-      else status = 'Tracking ' + names.length + ': ' + names.join(' · ') + (TOUCH.enabled ? '. Tap a card (screen or paper) to attack' : '. Tap a card to attack');
+      else status = 'Tracking ' + names.length + ': ' + names.join(' · ') + (BTN.enabled ? '. Press a gold circle (or tap the screen) to attack' : TOUCH.enabled ? '. Tap a card (screen or paper) to attack' : '. Tap a card to attack');
       var powerTxt = 'Arena Power ' + power + ' · Hero LV ' + state.heroLevel;
       var syn = state.links.length > 0;
       var key = status + '|' + powerTxt + '|' + syn + '|' + state.links.length;
@@ -1441,7 +1442,7 @@
     // Short cover = tap, ~1 s cover = hold. Taps 0.45 s apart combine into double / triple taps.
     // ------------------------------------------------------------------
     var TOUCH = {
-      enabled: true,
+      enabled: false,          // "cover the barcode" taps (the card buttons below are the default)
       TAP_MAX: 650, HOLD_MAX: 3500, MIN_GAP: 40, MIN_STABLE: 300, COMBO_MS: 450,
       MAX_SPEED: 0.6,          // px/ms of the card on screen just before it vanished
       CHANGE_MIN: 0.08,        // share of sample points that must change for "covered"
@@ -1469,7 +1470,7 @@
     function grabFrame(now) {
       var v = arVideo();
       if (!v || v.readyState < 2 || !v.videoWidth) return false;
-      var w = 240, h = Math.round(240 * v.videoHeight / v.videoWidth);
+      var w = 320, h = Math.round(320 * v.videoHeight / v.videoWidth);
       if (sampCv.width !== w || sampCv.height !== h) { sampCv.width = w; sampCv.height = h; }
       try {
         sampCtx.drawImage(v, 0, 0, w, h);
@@ -1534,7 +1535,10 @@
       });
 
       // Camera pixels: snapshot visible cards a few times a second; check hidden ones every frame or two.
-      if (TOUCH.enabled && (gapping || (visCount > 0 && now - lastSnap > 140)) && (justLost || now - samp.at > 45) && grabFrame(now)) {
+      var wantBtn = BTN.enabled && visCount > 0 && now - samp.at > 50;
+      var wantCover = TOUCH.enabled && (gapping || (visCount > 0 && now - lastSnap > 140)) && (justLost || now - samp.at > 45);
+      var sampled = (wantBtn || wantCover) && grabFrame(now);
+      if (sampled && TOUCH.enabled) {
         state.records.forEach(function (rec) {
           if (rec._vis) return;
           if (rec.lostAt > 0 && rec.lost) rec.lost.change = Math.max(rec.lost.change, changedShare(rec));
@@ -1564,6 +1568,7 @@
         }
       });
       flushTouches(now);
+      buttonsFrame(now, rect, sampled);
     }
 
     function judgeTouch(rec, now) {
@@ -1652,6 +1657,148 @@
       hudCache = ''; updateHud();
     }
 
+    // ------------------------------------------------------------------
+    // Card buttons ("virtual buttons"): two see-through circles on each card's bottom strip,
+    // over the attack seal (left) and the health shield (right), below the barcode.
+    // The barcode is never covered, so the card stays tracked. Each button watches the camera
+    // pixels under it (15 points that move with the card); when most of them change from what
+    // the empty button looked like, a finger is on it.
+    //   ⚔ attack seal : press = select this card / attack it / cancel
+    //   🛡 shield      : quick press = card info (or cancel the selected attack)
+    //                   hold ~1 s on a hero = Hero Level-Up (the circle fills while you hold)
+    // ------------------------------------------------------------------
+    var BTN = {
+      enabled: true,
+      R: 0.2,                                   // radius in marker widths (~0.29 in)
+      POS: [[-0.533, 0.863], [0.533, 0.863]],   // centres of the ATK seal and HP shield on the card
+      PRESS_FRAC: 0.45, RELEASE_FRAC: 0.2, DELTA: 40, HOLD_MS: 1100, MAX_SPEED: 1.0,
+      log: []
+    };
+    var BTN_PTS = (function () {
+      var pts = [[0, 0]], i, a;
+      for (i = 0; i < 6; i++) { a = i * Math.PI / 3; pts.push([0.45 * Math.cos(a), 0.45 * Math.sin(a)]); }
+      for (i = 0; i < 8; i++) { a = i * Math.PI / 4 + 0.39; pts.push([0.8 * Math.cos(a), 0.8 * Math.sin(a)]); }
+      return pts;
+    })();
+
+    var BTN_TEX = {};
+    function btnTexture(kind) {
+      if (BTN_TEX[kind]) return BTN_TEX[kind];
+      var cv = document.createElement('canvas'); cv.width = cv.height = 128;
+      var c = cv.getContext('2d'), col = kind === 'atk' ? '255,214,110' : '140,205,255';
+      c.fillStyle = 'rgba(' + col + ',0.16)';
+      c.beginPath(); c.arc(64, 64, 58, 0, Math.PI * 2); c.fill();
+      c.lineWidth = 7; c.strokeStyle = 'rgba(' + col + ',0.95)';
+      c.beginPath(); c.arc(64, 64, 56, 0, Math.PI * 2); c.stroke();
+      c.lineWidth = 2; c.strokeStyle = 'rgba(255,255,255,0.7)';
+      c.beginPath(); c.arc(64, 64, 47, 0, Math.PI * 2); c.stroke();
+      var t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+      return (BTN_TEX[kind] = t);
+    }
+    var BTN_GEO = null, BTN_FILL_GEO = null;
+    function makeButtons(rec) {
+      BTN_GEO = BTN_GEO || new THREE.PlaneGeometry(2 * BTN.R, 2 * BTN.R);
+      BTN_FILL_GEO = BTN_FILL_GEO || new THREE.CircleGeometry(BTN.R * 0.9, 28);
+      rec.btns = ['atk', 'info'].map(function (kind, k) {
+        var mat = new THREE.MeshBasicMaterial({ map: btnTexture(kind), transparent: true, depthWrite: false, toneMapped: false, opacity: 0.85 });
+        var m = new THREE.Mesh(BTN_GEO, mat);
+        m.rotation.x = -Math.PI / 2; m.position.set(BTN.POS[k][0], 0.035, BTN.POS[k][1]);
+        var fill = new THREE.Mesh(BTN_FILL_GEO, new THREE.MeshBasicMaterial({
+          color: kind === 'atk' ? 0xffd36a : 0x8ccdff, transparent: true, opacity: 0.55, depthWrite: false, toneMapped: false, blending: THREE.AdditiveBlending }));
+        fill.rotation.x = -Math.PI / 2; fill.position.set(BTN.POS[k][0], 0.04, BTN.POS[k][1]); fill.visible = false;
+        rec.holoEl.object3D.add(m, fill);
+        return { kind: kind, k: k, mesh: m, fill: fill, base: new Float32Array(BTN_PTS.length * 3), have: false,
+                 state: 'up', cnt: 0, rcnt: 0, downAt: 0, active: false, fired: false, frac: 0, y: 0, flash: 0 };
+      });
+    }
+
+    var _bw = new V3(), _bs = { x: 0, y: 0 }, btnCand = [];
+    function readButton(rec, b, rect) {
+      // Returns the share of sample points that differ from the empty-button baseline, or -1 if
+      // the button is off screen. Also returns the live colours in b.cur.
+      var vr = samp.vr; if (!vr || !vr.width) return -1;
+      var cur = b.cur || (b.cur = new Float32Array(BTN_PTS.length * 3)), changed = 0, d = samp.data;
+      for (var i = 0; i < BTN_PTS.length; i++) {
+        _bw.set(BTN.POS[b.k][0] + BTN_PTS[i][0] * BTN.R, 0.02, BTN.POS[b.k][1] + BTN_PTS[i][1] * BTN.R).applyMatrix4(rec.obj.matrixWorld);
+        toScreen(_bw, rect, _bs);
+        if (i === 0) b.y = _bs.y;
+        var px = Math.round((_bs.x - vr.left) / vr.width * samp.w), py = Math.round((_bs.y - vr.top) / vr.height * samp.h);
+        if (px < 0 || py < 0 || px >= samp.w || py >= samp.h) return -1;
+        var ix = (py * samp.w + px) * 4, j = i * 3;
+        cur[j] = d[ix]; cur[j + 1] = d[ix + 1]; cur[j + 2] = d[ix + 2];
+        if (b.have && Math.max(Math.abs(cur[j] - b.base[j]), Math.abs(cur[j + 1] - b.base[j + 1]), Math.abs(cur[j + 2] - b.base[j + 2])) > BTN.DELTA) changed++;
+      }
+      return changed / BTN_PTS.length;
+    }
+
+    function buttonsFrame(now, rect, sampled) {
+      state.records.forEach(function (rec) {
+        if (!rec.btns) return;
+        var show = BTN.enabled && rec._vis;
+        rec.btns.forEach(function (b) {
+          b.mesh.visible = show;
+          if (!show) { if (b.state !== 'up') releaseButton(rec, b, now, true); b.have = false; b.fill.visible = false; return; }
+          if (sampled && now - rec.seenSince > 250 && rec.speed < BTN.MAX_SPEED) {
+            var frac = readButton(rec, b, rect);
+            if (frac < 0) { b.have = false; }
+            else if (!b.have) { b.base.set(b.cur); b.have = true; }
+            else {
+              b.frac = frac;
+              if (b.state === 'up') {
+                if (frac >= BTN.PRESS_FRAC) {
+                  if (++b.cnt >= 2) { b.state = 'down'; b.downAt = now; b.rcnt = 0; b.active = false; b.fired = false; btnCand.push({ rec: rec, b: b, at: now }); }
+                } else {
+                  b.cnt = 0;
+                  for (var i = 0; i < b.base.length; i++) b.base[i] += (b.cur[i] - b.base[i]) * 0.15; // follow slow light changes
+                }
+              } else {
+                if (frac <= BTN.RELEASE_FRAC) { if (++b.rcnt >= 2) releaseButton(rec, b, now, false); }
+                else b.rcnt = 0;
+                if (b.state === 'down' && now - b.downAt > 6000) { releaseButton(rec, b, now, true); b.have = false; } // something is lying on it: re-learn
+              }
+            }
+          }
+          // Hold on the shield of a hero: fill up, then level up.
+          var hold = b.active && b.kind === 'info' && cardFor(rec.id).hero && b.state === 'down';
+          var hp = hold ? Math.min(1, (now - b.downAt) / BTN.HOLD_MS) : 0;
+          if (hold && hp >= 1 && !b.fired) { b.fired = true; levelUp(); touchRipple(rec, 0x8ccdff, 1.8); }
+          var pressed = b.active && b.state === 'down';
+          b.fill.visible = pressed || b.flash > now;
+          b.fill.scale.setScalar(hold ? Math.max(0.15, hp) : 1);
+          b.mesh.material.opacity = pressed ? 1 : 0.8;
+          b.mesh.scale.setScalar(pressed ? 1.12 : 1);
+        });
+      });
+
+      // Your arm crossing nearer cards presses their buttons too. Presses that start within
+      // 150 ms of each other are grouped and only the one farthest up the screen (where the
+      // fingertip is) counts; the others are ignored until they are released.
+      if (btnCand.length && now - btnCand[0].at > 150) {
+        var live = btnCand.filter(function (c) { return c.b.state === 'down'; });
+        btnCand = [];
+        if (live.length) {
+          var win = live.reduce(function (a, c) { return c.b.y < a.b.y ? c : a; });
+          live.forEach(function (c) { if (c !== win) c.b.state = 'ignored'; });
+          win.b.active = true;
+          BTN.log.push({ id: win.rec.id, btn: win.b.kind, over: live.length - 1 });
+          if (BTN.log.length > 30) BTN.log.shift();
+          if (win.b.kind === 'atk') { touchRipple(win.rec, 0xffd35a, 1.2); tapCard(win.rec); }
+        }
+      }
+    }
+
+    function releaseButton(rec, b, now, silent) {
+      var wasActive = b.active, held = now - b.downAt;
+      b.state = 'up'; b.cnt = 0; b.rcnt = 0; b.active = false;
+      b.flash = now + 180;
+      if (silent || !wasActive || b.kind !== 'info' || b.fired) return;
+      if (held < BTN.HOLD_MS + 600) {
+        if (state.selected) { state.selected = null; toast('Stand down: attack cancelled'); }
+        else toast('📜 ' + cardInfo(rec), 4200);
+        hudCache = ''; updateHud();
+      }
+    }
+
     AFRAME.registerComponent('aether-game', {
       init: function () {
         var scene = this.el;
@@ -1671,11 +1818,16 @@
           state.showModels = !state.showModels; setToggle(this, '3D Models', state.showModels); applyVisibility();
         });
         $('btnShuffle').addEventListener('click', shuffleDeck);
+        // Paper controls: card buttons → cover-the-barcode taps → off
         $('btnTouch').addEventListener('click', function () {
-          TOUCH.enabled = !TOUCH.enabled;
-          this.textContent = '✋ Paper taps: ' + (TOUCH.enabled ? 'ON' : 'OFF');
-          this.setAttribute('aria-pressed', TOUCH.enabled ? 'true' : 'false');
-          toast(TOUCH.enabled ? 'Tap the paper cards: tap = select / attack · double = info · triple = hero level-up · hold = stand down' : 'Paper taps off', 5000);
+          var mode = BTN.enabled ? 'cover' : TOUCH.enabled ? 'off' : 'buttons';
+          BTN.enabled = mode === 'buttons'; TOUCH.enabled = mode === 'cover';
+          this.textContent = mode === 'buttons' ? '✋ Card buttons' : mode === 'cover' ? '✋ Cover taps' : '✋ Paper controls: OFF';
+          this.setAttribute('aria-pressed', mode === 'off' ? 'false' : 'true');
+          toast(mode === 'buttons' ? 'Card buttons: press the gold circle (attack seal) to attack, the blue circle (shield) for info · hold it on a hero to level up'
+              : mode === 'cover' ? 'Cover taps: touch the barcode · tap = select / attack · double = info · triple = hero level-up · hold = stand down'
+              : 'Paper controls off: tap the screen', 5200);
+          hudCache = ''; updateHud();
         });
         $('btnLevel').addEventListener('click', levelUp);
       },
@@ -1771,7 +1923,12 @@
     window.AETHERFRONT = {
       state: state, shuffleDeck: shuffleDeck, levelUp: levelUp, cardFor: cardFor, statsFor: statsFor,
       attack: function (a, b) { var ra = recOf(a), rb = recOf(b); var r = canAttack(ra, rb); if (r.ok) attack(ra, rb); return r; },
-      touch: TOUCH,
+      touch: TOUCH, btn: BTN,
+      btnVideo: function (id, k) {
+        var rec = recOf(id), rect = sceneCanvasRect(), v = arVideo(), vr = v.getBoundingClientRect();
+        var w = new V3(BTN.POS[k][0], 0.02, BTN.POS[k][1]).applyMatrix4(rec.obj.matrixWorld), o = toScreen(w, rect, { x: 0, y: 0 });
+        return { x: (o.x - vr.left) / vr.width * v.videoWidth, y: (o.y - vr.top) / vr.height * v.videoHeight, r: 0 };
+      },
       paperTap: function (id) { registerTap(recOf(id)); },
       pickCard: function (x, y) { var r = pickCard(x, y); return r ? r.id : null; },
       screenPos: function (id) {
