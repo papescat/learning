@@ -117,7 +117,9 @@
     }
     .pill[aria-pressed="false"] { opacity: .6; }
     .pills { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
-    #btnRange { opacity: 1; }
+    #btnRange, #btnSiege { opacity: 1; }
+    .pill.wave { color: #1a1004; background: linear-gradient(90deg, #ffd35a, #ffb830); border-color: #fff0b0; box-shadow: 0 0 12px rgba(255,200,80,.6); }
+    .pill[hidden] { display: none; }
     /* Your real hand, cut out of the camera image, drawn over the 3D cards (under the HUD) */
     #handLayer { position: fixed; inset: 0; width: 100%; height: 100%; z-index: 900; pointer-events: none; display: none; }
     .fingertip {
@@ -195,6 +197,8 @@
       <div class="pills">
         <button id="btnTouch" class="pill" type="button" aria-pressed="true">✋ Hand tracking</button>
         <button id="btnRange" class="pill" type="button" aria-pressed="false">🔭 Range: Normal</button>
+        <button id="btnSiege" class="pill" type="button" aria-pressed="false">🏰 Siege: OFF</button>
+        <button id="btnWave" class="pill wave" type="button" hidden>▶ Start wave 1</button>
       </div>
       <div id="synergy" role="status" aria-live="polite" hidden>⚡ +2/+2 SYNERGY ACTIVE</div>
     </header>
@@ -508,6 +512,8 @@
     }
 
     function textureKey(markerId) {
+      var role = siegeRole(markerId);
+      if (role) return 'siege|' + role;
       var st = statsFor(markerId), c = cardFor(markerId);
       return [state.binding[markerId], st.atk, st.hp, st.buff ? 1 : 0, st.dead ? 1 : 0, st.damaged ? 1 : 0, c.hero ? state.heroLevel : 0].join('|');
     }
@@ -520,7 +526,7 @@
         rec.canvas.width = TEX_W; rec.canvas.height = TEX_H;
         rec.ctx = rec.canvas.getContext('2d');
       }
-      drawCard(rec.ctx, rec.id);
+      if (siegeRole(rec.id)) drawSiegeFace(rec.ctx, siegeRole(rec.id)); else drawCard(rec.ctx, rec.id);
       if (!rec.tex) {
         rec.tex = new THREE.CanvasTexture(rec.canvas);
         if ('colorSpace' in rec.tex && THREE.SRGBColorSpace) rec.tex.colorSpace = THREE.SRGBColorSpace;
@@ -911,6 +917,8 @@
       var card = cardFor(att.id), type = card.type, fx = FX[card.fx], mdl = att.model;
       if (!mdl) return;
       var d = cardDistance(att, tgt);
+      // Siege mode: the target can be a marching enemy instead of a card.
+      var hitT = function (heavy) { if (tgt.isEnemy) siegeHit(att, tgt, heavy); else strike(att, tgt, heavy); };
       att.busy = true; att.faceTarget = tgt;
       var done = function (ms) { addTask(ms, 0, function () { att.busy = false; att.faceTarget = null; }); };
       var up = att.wUp.clone().multiplyScalar(att.wScale);
@@ -927,7 +935,7 @@
         });
         addTask(580, 170, function (p) { P.sword.rotation.x = -1.5 + 3.3 * easeInOut(p); });
         addTask(650, 0, function () {
-          strike(att, tgt);
+          hitT();
           var c = targetPoint(tgt, 0.55, new V3());
           slashFx(c, att.wPos, fx.glow);
           burst(c, tgt.wUp, 16, 1.6, '#ffffff', fx.glow, true, 0.4, 0.035, 0.5);
@@ -949,7 +957,7 @@
           fly(arrow, from.clone(), tgt, 0.55, 0.3 + d * 0.09, 380 + d * 80, up, {
             orient: true,
             onHit: function (pos, obj) {
-              strike(att, tgt);
+              hitT();
               burst(pos, tgt.wUp, 10, 1.1, '#fff4d6', '#c9b48a', false, 0.35, 0.025, 1);
               stickArrow(obj, tgt);
             }
@@ -977,7 +985,7 @@
             },
             onHit: function (pos, obj) {
               fxRoot.remove(obj);
-              strike(att, tgt);
+              hitT();
               flash(pos, fx.glow, 0.75 * att.wScale, 380);
               burst(pos, tgt.wUp, 30, 2.0, fx.core, fx.glow, true, 0.55, 0.05, 0.6);
             }
@@ -1000,7 +1008,7 @@
           }
           if (p > 0.3 && Math.random() < 0.5) emit(true, to.clone().add(randDir(new V3()).multiplyScalar(0.25 * att.wScale)), tgt.wUp.clone().multiplyScalar(0.8), 0.5, 0.06, fx.glow, '#3a1a0a');
         });
-        addTask(380 + 420, 0, function () { strike(att, tgt); });
+        addTask(380 + 420, 0, function () { hitT(); });
         addTask(380 + breathMs, 400, function (p) { P.head.rotation.x = 0.2 * (1 - p); P.jaw.rotation.x = 0.55 * (1 - p); });
         done(380 + breathMs + 420);
       } else if (type === 'CATAPULT') {
@@ -1023,7 +1031,7 @@
               },
               onHit: function (pos, obj) {
                 fxRoot.remove(obj);
-                strike(att, tgt, true);
+                hitT(true);
                 burst(pos, tgt.wUp, 26, 1.8, '#d8cdbb', '#6e665b', false, 0.9, 0.06, 2.2);
                 burst(pos, tgt.wUp, 10, 2.4, '#8a7a66', '#4a3f33', false, 0.8, 0.045, 3);
                 if (fire) { flash(pos, FX.fire.glow, 0.9 * att.wScale, 420); burst(pos, tgt.wUp, 22, 1.8, FX.fire.core, FX.fire.glow, true, 0.6, 0.06, 0.3); }
@@ -1042,7 +1050,7 @@
             fly(arrow, from.clone(), tgt, 0.45 + k * 0.1, 0.25 + d * 0.06, 360 + d * 70, up, {
               orient: true,
               onHit: function (pos, obj) {
-                if (k === 2) strike(att, tgt);
+                if (k === 2) hitT();
                 burst(pos, tgt.wUp, 6, 1, '#fff4d6', '#c9b48a', false, 0.3, 0.022, 1);
                 stickArrow(obj, tgt);
               }
@@ -1224,6 +1232,9 @@
       else if (names.length === 0) status = 'Scanning… place AETHERFRONT cards in view';
       else status = 'Tracking ' + names.length + ': ' + names.join(' · ') + (HAND.enabled ? '. Point at a gold circle and hold to attack' : BTN.enabled ? '. Press a gold circle (or tap the screen) to attack' : TOUCH.enabled ? '. Tap a card (screen or paper) to attack' : '. Tap a card to attack');
       var powerTxt = 'Arena Power ' + power + ' · Hero LV ' + state.heroLevel;
+      if (SIEGE.on && cameraReady) { status = siegeStatus(); powerTxt = siegePower(); }
+      var wb = siegeWaveButton(), wbEl = $('btnWave');
+      if (wbEl) { wbEl.hidden = !wb; if (wb && wbEl.textContent !== wb) wbEl.textContent = wb; }
       var syn = state.links.length > 0;
       var key = status + '|' + powerTxt + '|' + syn + '|' + state.links.length;
       if (key === hudCache) return;
@@ -1277,10 +1288,12 @@
         attachModel(rec, true);
         rec.texKey = null; // force redraw on next sight
       });
+      siegeAfterShuffle();
       state.active.forEach(function (obj, id) { ensureTexture(recOf(id)); });
       applyVisibility();
       hudCache = '';
       updateHud();
+      if (SIEGE.on) { toast('Towers reshuffled: new units, levels reset'); return; }
       toast(activeIds.length ? 'New battle: ' + activeIds.length + ' card' + (activeIds.length > 1 ? 's' : '') + ' on the table rebound, all health restored'
                              : 'New battle: all 24 cards reshuffled');
     }
@@ -1332,6 +1345,7 @@
     }
     // One tap on a card, from the screen or from a finger on the paper card.
     function tapCard(hit) {
+      if (SIEGE.on) { siegeTap(hit); return; }
       var sel = state.selected;
       if (!sel) {
         if (hit.dead) toast(cardFor(hit.id).name + ' is defeated. Tap Shuffle for a new battle');
@@ -1654,6 +1668,7 @@
     }
 
     function cardInfo(rec) {
+      if (SIEGE.on && /ready|wave|between|lost/.test(SIEGE.phase)) return siegeInfo(rec);
       var c = cardFor(rec.id), T = TYPES[c.type], st = statsFor(rec.id);
       var reach = T.reachMax < 50 ? 'neighbouring cards only' : T.reachMin > 0 ? 'not adjacent cards' : 'any distance';
       return c.name + ' · ' + c.title + ' — ' + T.label + (c.hero ? ' (hero)' : '') +
@@ -2055,6 +2070,578 @@
       el.setAttribute('aria-pressed', m === 'off' ? 'false' : 'true');
     }
 
+    // ==================================================================
+    // SIEGE MODE: tabletop tower defense (Siege Line's core loop on paper cards)
+    // One card is the Enemy Gate, one is Your Keep; a road runs between them in AR.
+    // Enemies march down the road in waves; every other card on the table is a tower that
+    // fires at them with its own attack. Kills pay gold, gold upgrades towers, leaks cost lives.
+    // ==================================================================
+    var SIEGE = {
+      on: false, phase: 'off',               // off | pickGate | pickKeep | ready | wave | between | lost
+      gate: null, keep: null,
+      wave: 0, lives: 20, gold: 30, best: 0, kills: 0,
+      enemies: [], queue: [], spawnT: 0, nextAt: 0, levels: {},
+      gateInKeep: null, keepInGate: null,
+      lane: { ok: false, gatePos: new V3(), keepPos: new V3(), from: new V3(), to: new V3(), up: new V3(0, 1, 0),
+              dir: new V3(0, 0, 1), side: new V3(1, 0, 0), len: 1, raw: 1, scale: 1,
+              basis: new THREE.Matrix4(), quat: new THREE.Quaternion() }
+    };
+    var S_LIVES = 20, S_GOLD = 30, S_BREAK = 15000, S_MAX_LV = 4, S_FOE_SCALE = 0.6;
+    var S_UP_COST = [0, 0, 25, 45, 80];          // cost to reach level 2, 3, 4
+    var S_LV_MULT = [1, 1, 1.5, 2.2, 3.2];       // damage by level
+    var S_TOWER = {                               // range in marker widths, cooldown in ms
+      KNIGHT:   { range: 2.0, cool: 1500, note: 'lunges at enemies close to it' },
+      ARCHER:   { range: 4.2, cool: 1000, note: 'long range, single target' },
+      MAGE:     { range: 3.6, cool: 1500, note: 'magic orb, applies its element' },
+      DRAGON:   { range: 3.0, cool: 2200, splash: 0.9, splashMul: 0.7, note: 'breath hits a group' },
+      CATAPULT: { range: 5.5, min: 1.4, cool: 2400, splash: 1.0, splashMul: 0.6, note: 'huge range and splash, cannot hit close enemies' },
+      TOWER:    { range: 4.6, cool: 1300, note: '3-arrow volley' }
+    };
+    var S_FOES = {
+      grunt:  { name: 'Grunt',   hp: 9,   speed: 0.50, bounty: 2,  size: 1.00, gap: 900,  lives: 1 },
+      runner: { name: 'Wolf',    hp: 6,   speed: 0.90, bounty: 2,  size: 0.95, gap: 550,  lives: 1 },
+      brute:  { name: 'Brute',   hp: 26,  speed: 0.32, bounty: 6,  size: 1.25, gap: 1400, lives: 2 },
+      boss:   { name: 'Warlord', hp: 130, speed: 0.26, bounty: 40, size: 1.90, gap: 2000, lives: 5 }
+    };
+    var S_ELEMENT = { fire: 'burns', frost: 'slows', poison: 'poison stacks', storm: 'chains to 2 more', shadow: 'weakens (+25% damage taken)', holy: 'double damage to bosses' };
+
+    function siegeRole(id) {
+      if (!SIEGE.on) return null;
+      if (SIEGE.gate && SIEGE.gate.id === id) return 'gate';
+      if (SIEGE.keep && SIEGE.keep.id === id) return 'keep';
+      return null;
+    }
+    function towerLevel(rec) { return SIEGE.levels[rec.id] || 1; }
+    function towerRange(rec) { var T = S_TOWER[cardFor(rec.id).type]; return T.range * (1 + 0.08 * (towerLevel(rec) - 1)); }
+
+    // ---------------- Card faces for the gate and the keep ----------------
+    function drawSiegeFace(ctx, role) {
+      var W = TEX_W, H = TEX_H, gate = role === 'gate';
+      ctx.save(); ctx.clearRect(0, 0, W, H);
+      var g = ctx.createLinearGradient(0, 0, W, H);
+      g.addColorStop(0, '#5a3d22'); g.addColorStop(0.5, '#2c1d0f'); g.addColorStop(1, '#4b321b');
+      roundRect(ctx, 0, 0, W, H, 30); ctx.fillStyle = g; ctx.fill();
+      var pg = ctx.createLinearGradient(0, 36, 0, H - 36);
+      if (gate) { pg.addColorStop(0, '#1d0a22'); pg.addColorStop(0.55, '#4a1430'); pg.addColorStop(1, '#14070e'); }
+      else { pg.addColorStop(0, '#8fb9f0'); pg.addColorStop(0.55, '#ead9ae'); pg.addColorStop(1, '#6f8f4f'); }
+      roundRect(ctx, 36, 36, W - 72, H - 72, 14); ctx.fillStyle = pg; ctx.fill();
+      ctx.fillStyle = gate ? '#7a1c2c' : '#2c4f86';
+      roundRect(ctx, 26, 58, W - 52, 92, 12); ctx.fill();
+      ctx.strokeStyle = 'rgba(255,230,180,.55)'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.font = '900 56px ' + SERIF; ctx.fillStyle = '#f6e7c1';
+      ctx.fillText(gate ? 'ENEMY GATE' : 'YOUR KEEP', W / 2, 106);
+      ctx.save(); ctx.translate(W / 2, 380);
+      if (gate) {
+        var rg = ctx.createRadialGradient(0, 10, 10, 0, 10, 170);
+        rg.addColorStop(0, '#f0b8ff'); rg.addColorStop(0.35, '#9b3dff'); rg.addColorStop(1, 'rgba(60,0,80,0)');
+        ctx.fillStyle = rg; ctx.beginPath(); ctx.arc(0, 10, 170, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#2b2430';
+        ctx.fillRect(-150, -120, 60, 260); ctx.fillRect(90, -120, 60, 260); ctx.fillRect(-170, -160, 340, 50);
+        ctx.fillStyle = '#3d3542';
+        for (var s = -1; s <= 1; s++) { ctx.beginPath(); ctx.moveTo(s * 110 - 18, -160); ctx.lineTo(s * 110, -205); ctx.lineTo(s * 110 + 18, -160); ctx.fill(); }
+      } else {
+        ctx.fillStyle = '#9a958b'; ctx.fillRect(-110, -60, 220, 200);
+        ctx.fillStyle = '#86817a'; ctx.fillRect(-170, -110, 70, 250); ctx.fillRect(100, -110, 70, 250);
+        ctx.fillStyle = '#2f5ea8';
+        [[-135, -110], [135, -110]].forEach(function (p) { ctx.beginPath(); ctx.moveTo(p[0] - 48, p[1]); ctx.lineTo(p[0], p[1] - 90); ctx.lineTo(p[0] + 48, p[1]); ctx.fill(); });
+        ctx.fillStyle = '#9a958b';
+        for (var c2 = -100; c2 <= 80; c2 += 45) ctx.fillRect(c2, -90, 26, 32);
+        ctx.fillStyle = '#4a2e16'; ctx.beginPath(); ctx.moveTo(-40, 140); ctx.lineTo(-40, 60); ctx.quadraticCurveTo(0, 20, 40, 60); ctx.lineTo(40, 140); ctx.fill();
+        ctx.fillStyle = '#c23b2f'; ctx.fillRect(0, -175, 60, 36); ctx.fillStyle = '#3a2a1a'; ctx.fillRect(-4, -180, 6, 120);
+      }
+      ctx.restore();
+      ctx.font = 'italic 600 30px ' + SERIF; ctx.fillStyle = gate ? '#f0c8d8' : '#2b1d10';
+      ctx.fillText(gate ? 'The horde marches from here' : 'Every enemy that reaches it costs lives', W / 2, 608);
+      ctx.font = '800 24px ' + SERIF; ctx.fillStyle = gate ? '#c98aa8' : '#5a4630';
+      ctx.fillText('SIEGE MODE', W / 2, 652);
+      ctx.restore();
+    }
+
+    // ---------------- Models: gate portal, keep, enemies ----------------
+    function addMat(hex, op) {
+      return new THREE.MeshBasicMaterial({ color: hex, transparent: true, opacity: op, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+    }
+    function buildGate() {
+      var stone = M(DSTONE), dark = M('#3a3340'), iron = M('#3a3a40', { metal: 0.5 });
+      var base = mesh(cyl(0.55, 0.6, 0.08, 8), M('#2e2a30'), 0, 0.04, 0);
+      var pL = mesh(box(0.2, 0.92, 0.24), stone, -0.42, 0.5, 0), pR = mesh(box(0.2, 0.92, 0.24), stone, 0.42, 0.5, 0);
+      var lintel = mesh(box(1.1, 0.18, 0.28), dark, 0, 1.0, 0);
+      var spikes = [-0.4, 0, 0.4].map(function (x) { return mesh(cone(0.07, 0.22, 4), iron, x, 1.2, 0); });
+      var portal = mesh(new THREE.CircleGeometry(0.34, 28), addMat(0x7a2cff, 0.85), 0, 0.5, 0);
+      var swirl = mesh(new THREE.RingGeometry(0.14, 0.36, 28, 1, 0, Math.PI * 1.4), addMat(0xe7a6ff, 0.55), 0, 0.5, 0.01);
+      var swirl2 = mesh(new THREE.RingGeometry(0.06, 0.24, 20, 1, 0, Math.PI * 1.1), addMat(0xffffff, 0.45), 0, 0.5, 0.02);
+      var eyes = [-0.08, 0.08].map(function (x) { return mesh(box(0.035, 0.02, 0.01), M('#ff3b2f', { glow: true }), x, 0.56, 0.03); });
+      var root = group.apply(null, [base, pL, pR, lintel, portal, swirl, swirl2].concat(spikes, eyes));
+      return { root: root, parts: {}, launch: new V3(0, 0.5, 0.2),
+        idle: function (t) {
+          swirl.rotation.z = t * 1.6; swirl2.rotation.z = -t * 2.4;
+          portal.material.opacity = 0.7 + Math.sin(t * 4) * 0.15;
+          eyes.forEach(function (e) { e.visible = Math.sin(t * 1.3) > -0.6; });
+        } };
+    }
+    function buildKeep() {
+      var st = M(STONE), dst = M(DSTONE), roof = M('#2f5ea8'), wood = M('#5b3a1e');
+      var parts = [mesh(cyl(0.58, 0.62, 0.08, 8), dst, 0, 0.04, 0), mesh(box(0.62, 0.62, 0.62), st, 0, 0.39, 0)];
+      [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(function (q) {
+        parts.push(mesh(cyl(0.13, 0.15, 0.9, 8), st, q[0] * 0.34, 0.5, q[1] * 0.34));
+        parts.push(mesh(cone(0.18, 0.28, 8), roof, q[0] * 0.34, 1.09, q[1] * 0.34));
+      });
+      for (var i = -2; i <= 2; i++) {
+        parts.push(mesh(box(0.08, 0.08, 0.08), st, i * 0.12, 0.74, 0.29), mesh(box(0.08, 0.08, 0.08), st, i * 0.12, 0.74, -0.29));
+        parts.push(mesh(box(0.08, 0.08, 0.08), st, 0.29, 0.74, i * 0.12), mesh(box(0.08, 0.08, 0.08), st, -0.29, 0.74, i * 0.12));
+      }
+      parts.push(mesh(box(0.2, 0.28, 0.04), wood, 0, 0.2, 0.32));
+      parts.push(mesh(cyl(0.012, 0.012, 0.42, 4), wood, 0, 0.92, 0));
+      var flag = mesh(box(0.2, 0.12, 0.012), M('#c23b2f', { side: true }), 0.1, 0, 0);
+      var flagPivot = group(flag); flagPivot.position.set(0, 1.06, 0);
+      parts.push(flagPivot);
+      return { root: group.apply(null, parts), parts: { flag: flagPivot }, launch: new V3(0, 0.9, 0),
+        idle: function (t) { flagPivot.rotation.y = Math.sin(t * 3) * 0.4; } };
+    }
+
+    function buildFoe(kind) {
+      var root = new THREE.Group(), body = new THREE.Group(), legs = [];
+      root.add(body);
+      var eye = M('#ff4a2f', { glow: true });
+      if (kind === 'runner') {
+        var fur = M('#4a4a52'), dk = M('#2c2c33');
+        body.add(mesh(box(0.22, 0.2, 0.5), fur, 0, 0.34, 0), mesh(box(0.17, 0.16, 0.2), fur, 0, 0.44, 0.3),
+          mesh(box(0.09, 0.08, 0.12), dk, 0, 0.41, 0.44), mesh(cone(0.04, 0.09, 4), dk, -0.05, 0.56, 0.27), mesh(cone(0.04, 0.09, 4), dk, 0.05, 0.56, 0.27),
+          mesh(box(0.03, 0.02, 0.01), eye, -0.045, 0.47, 0.405), mesh(box(0.03, 0.02, 0.01), eye, 0.045, 0.47, 0.405));
+        var tail = mesh(cone(0.045, 0.28, 4), fur, 0, 0.4, -0.32); tail.rotation.x = -1.2; body.add(tail);
+        [[-1, 1], [1, 1], [-1, -1], [1, -1]].forEach(function (q) {
+          var leg = group(mesh(box(0.06, 0.24, 0.06), dk, 0, -0.12, 0)); leg.position.set(q[0] * 0.08, 0.26, q[1] * 0.17);
+          root.add(leg); legs.push(leg);
+        });
+      } else {
+        var big = kind !== 'grunt', boss = kind === 'boss';
+        var skin = M(boss ? '#5c3a6e' : '#6f8f3a'), leather = M('#5a2e1c'), iron = M('#4c4f57', { metal: 0.5 }), red = M('#8a1f1f');
+        body.add(mesh(box(big ? 0.38 : 0.28, big ? 0.36 : 0.3, big ? 0.24 : 0.18), big ? iron : leather, 0, 0.52, 0));
+        body.add(mesh(box(big ? 0.4 : 0.3, 0.05, big ? 0.26 : 0.2), M('#2a1a10'), 0, 0.37, 0));
+        body.add(mesh(ico(big ? 0.13 : 0.11), skin, 0, big ? 0.84 : 0.78, 0.01));
+        body.add(mesh(box(0.035, 0.022, 0.01), eye, -0.045, big ? 0.86 : 0.8, big ? 0.125 : 0.105), mesh(box(0.035, 0.022, 0.01), eye, 0.045, big ? 0.86 : 0.8, big ? 0.125 : 0.105));
+        body.add(mesh(cone(big ? 0.15 : 0.12, 0.12, 6), iron, 0, big ? 0.96 : 0.88, 0));
+        if (boss) {
+          var h1 = mesh(cone(0.04, 0.22, 4), M(BONE), -0.13, 1.02, 0), h2 = mesh(cone(0.04, 0.22, 4), M(BONE), 0.13, 1.02, 0);
+          h1.rotation.z = 0.7; h2.rotation.z = -0.7; body.add(h1, h2);
+          var cape = mesh(box(0.36, 0.5, 0.02), M('#6e1020', { side: true }), 0, 0.5, -0.14); cape.rotation.x = 0.12; body.add(cape);
+          body.add(mesh(box(0.12, 0.05, 0.3), M('#9aa0a8', { metal: 0.7 }), 0.26, 0.55, 0.16));
+        }
+        var aL = mesh(box(0.08, 0.28, 0.08), big ? iron : skin, -(big ? 0.24 : 0.19), 0.5, 0), aR = mesh(box(0.08, 0.28, 0.08), big ? iron : skin, big ? 0.24 : 0.19, 0.5, 0);
+        body.add(aL, aR);
+        if (kind === 'grunt') { var club = mesh(cyl(0.035, 0.05, 0.34, 5), M('#6b4a2a'), 0.2, 0.42, 0.12); club.rotation.x = 1.1; body.add(club); }
+        if (kind === 'brute') {
+          var sh = mesh(cyl(0.16, 0.16, 0.04, 8), red, -0.28, 0.52, 0.08); sh.rotation.z = Math.PI / 2; body.add(sh);
+          var ax = group(mesh(cyl(0.02, 0.02, 0.42, 4), M('#6b4a2a'), 0, 0, 0), mesh(box(0.14, 0.1, 0.02), iron, 0.06, 0.16, 0));
+          ax.position.set(0.27, 0.5, 0.1); ax.rotation.x = 0.9; body.add(ax);
+        }
+        [-1, 1].forEach(function (s) {
+          var leg = group(mesh(box(0.09, 0.32, 0.09), M('#3a2a1e'), 0, -0.16, 0)); leg.position.set(s * 0.08, 0.34, 0);
+          root.add(leg); legs.push(leg);
+        });
+      }
+      var hpBg = new THREE.Sprite(S_BAR_BG), hpFg = new THREE.Sprite(kind === 'boss' ? S_BAR_BOSS : S_BAR_FG);
+      hpBg.scale.set(0.62, 0.09, 1); hpFg.center.set(0, 0.5); hpFg.scale.set(0.58, 0.06, 1);
+      var bar = group(hpBg, hpFg); bar.position.y = kind === 'runner' ? 0.75 : 1.18; bar.visible = false;
+      hpFg.position.x = -0.29;
+      root.add(bar);
+      return { root: root, body: body, legs: legs, bar: bar, fg: hpFg,
+        walk: function (ph) {
+          for (var i = 0; i < legs.length; i++) legs[i].rotation.x = Math.sin(ph + (i % 2 ? Math.PI : 0) + (i > 1 ? Math.PI / 2 : 0)) * 0.6;
+          body.position.y = Math.abs(Math.sin(ph)) * 0.03;
+        } };
+    }
+    var S_BAR_BG = new THREE.SpriteMaterial({ color: 0x1a0606, transparent: true, opacity: 0.85, toneMapped: false });
+    var S_BAR_FG = new THREE.SpriteMaterial({ color: 0xff4436, toneMapped: false });
+    var S_BAR_BOSS = new THREE.SpriteMaterial({ color: 0xffa21a, toneMapped: false });
+
+    // ---------------- The road ----------------
+    var road = null;
+    function makeRoad() {
+      var cv = document.createElement('canvas'); cv.width = 128; cv.height = 128;
+      var c = cv.getContext('2d'), img = c.createImageData(128, 128), rnd = seeded(77);
+      for (var y = 0; y < 128; y++) for (var x = 0; x < 128; x++) {
+        var e = Math.abs(x - 64) / 64, a = e < 0.72 ? 1 : Math.max(0, 1 - (e - 0.72) / 0.28);
+        var n = rnd() * 30, i = (y * 128 + x) * 4;
+        img.data[i] = 120 + n; img.data[i + 1] = 92 + n * 0.8; img.data[i + 2] = 60 + n * 0.5; img.data[i + 3] = 235 * a;
+      }
+      c.putImageData(img, 0, 0);
+      for (var k = 0; k < 14; k++) { c.fillStyle = 'rgba(70,58,46,.7)'; c.beginPath(); c.arc(20 + rnd() * 88, rnd() * 128, 2 + rnd() * 4, 0, 7); c.fill(); }
+      c.strokeStyle = 'rgba(255,90,60,.55)'; c.lineWidth = 7; c.lineCap = 'round';
+      c.beginPath(); c.moveTo(44, 50); c.lineTo(64, 76); c.lineTo(84, 50); c.stroke();   // chevron, points down the road
+      var tex = new THREE.CanvasTexture(cv);
+      if ('colorSpace' in tex && THREE.SRGBColorSpace) tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.ClampToEdgeWrapping; tex.wrapT = THREE.RepeatWrapping;
+      var g = new THREE.PlaneGeometry(1, 1); g.rotateX(-Math.PI / 2);
+      var m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false, opacity: 0.92 }));
+      m.renderOrder = -1; m.visible = false; fxRoot.add(m);
+      return m;
+    }
+    function placeRoad(now) {
+      var L = SIEGE.lane;
+      road = road || makeRoad();
+      road.visible = true;
+      road.position.copy(L.gatePos).add(L.keepPos).multiplyScalar(0.5).addScaledVector(L.up, 0.008 * L.scale);
+      road.quaternion.copy(L.quat);
+      road.scale.set(0.95 * L.scale, 1, L.raw);
+      var map = road.material.map;
+      map.repeat.set(1, Math.max(1, L.raw / L.scale * 1.2));
+      map.offset.y = (now / 1000 * 0.6) % 1;
+    }
+
+    // Lane from the two cards. Either card alone is enough: the other one's last known position is
+    // kept in the visible card's own coordinates, so the road stays put when one card is hidden.
+    function updateLane() {
+      var L = SIEGE.lane, g = SIEGE.gate, k = SIEGE.keep;
+      L.ok = false;
+      if (!g || !k) return;
+      var gv = g._vis, kv = k._vis;
+      if (gv && kv) {
+        L.gatePos.copy(g.wPos); L.keepPos.copy(k.wPos);
+        L.up.copy(g.wUp).add(k.wUp).normalize(); L.scale = (g.wScale + k.wScale) / 2;
+        SIEGE.gateInKeep = k.obj.worldToLocal(g.wPos.clone());
+        SIEGE.keepInGate = g.obj.worldToLocal(k.wPos.clone());
+      } else if (kv && SIEGE.gateInKeep) {
+        L.keepPos.copy(k.wPos); L.gatePos.copy(SIEGE.gateInKeep).applyMatrix4(k.obj.matrixWorld); L.up.copy(k.wUp); L.scale = k.wScale;
+      } else if (gv && SIEGE.keepInGate) {
+        L.gatePos.copy(g.wPos); L.keepPos.copy(SIEGE.keepInGate).applyMatrix4(g.obj.matrixWorld); L.up.copy(g.wUp); L.scale = g.wScale;
+      } else return;
+      L.dir.subVectors(L.keepPos, L.gatePos);
+      L.raw = L.dir.length();
+      if (L.raw < 0.5 * L.scale) return;           // the two cards are on top of each other
+      // Card positions are far more accurate than card tilts, so the road runs straight from the
+      // gate to the keep, and the tilt only says which way is up (made square to the road).
+      L.dir.divideScalar(L.raw);
+      L.up.addScaledVector(L.dir, -L.up.dot(L.dir)).normalize();
+      L.side.crossVectors(L.up, L.dir).normalize();
+      L.from.copy(L.gatePos).addScaledVector(L.dir, 0.35 * L.scale);
+      L.to.copy(L.keepPos).addScaledVector(L.dir, -0.7 * L.scale);
+      L.len = Math.max(0.1, L.from.distanceTo(L.to));
+      L.basis.makeBasis(L.side, L.up, L.dir); L.quat.setFromRotationMatrix(L.basis);
+      L.ok = true;
+    }
+
+    // ---------------- Waves ----------------
+    function makeWave(n) {
+      var q = [], t = 500, count = Math.min(28, 5 + Math.round(n * 1.6)), boss = n % 5 === 0, sp = 1 / (1 + 0.04 * n);
+      if (boss) count = Math.round(count * 0.6);
+      for (var i = 0; i < count; i++) {
+        var kind = n >= 3 && i % 4 === 3 ? 'brute' : n >= 2 && i % 3 === 1 ? 'runner' : 'grunt';
+        q.push({ kind: kind, at: t }); t += S_FOES[kind].gap * sp;
+      }
+      if (boss) q.push({ kind: 'boss', at: t + 1200 });
+      return q;
+    }
+    function startWave() {
+      SIEGE.wave++; SIEGE.phase = 'wave';
+      SIEGE.queue = makeWave(SIEGE.wave); SIEGE.spawnT = 0;
+      var boss = SIEGE.wave % 5 === 0;
+      toast(boss ? '⚠ Wave ' + SIEGE.wave + ': the Warlord comes!' : '⚔ Wave ' + SIEGE.wave + ': ' + SIEGE.queue.length + ' enemies', 2600);
+      hudCache = ''; updateHud();
+    }
+    function spawnFoe(item) {
+      var F = S_FOES[item.kind], m = buildFoe(item.kind), hpMul = Math.pow(1.17, SIEGE.wave - 1);
+      var e = { isEnemy: true, kind: item.kind, F: F, obj: m.root, model: m, t: 0, lat: (Math.random() - 0.5) * 0.5,
+                hp: F.hp * hpMul, maxHp: F.hp * hpMul, dead: false, ph: Math.random() * 6,
+                wPos: new V3(), wUp: new V3(0, 1, 0), wScale: 1, slowUntil: 0, shredUntil: 0, burn: null, poison: [], hitAt: 0 };
+      m.root.visible = false;
+      fxRoot.add(m.root);
+      SIEGE.enemies.push(e);
+      placeFoe(e, performance.now());
+      var L = SIEGE.lane;
+      burst(e.wPos, L.up, item.kind === 'boss' ? 40 : 12, 1.4, '#e7a6ff', '#5a1a8a', true, 0.6, 0.04 * L.scale, -0.3);
+    }
+    function placeFoe(e, now) {
+      var L = SIEGE.lane, s = L.scale * S_FOE_SCALE * e.F.size;
+      e.wPos.copy(L.from).addScaledVector(L.dir, L.len * Math.min(1, e.t)).addScaledVector(L.side, e.lat * L.scale);
+      e.wUp.copy(L.up); e.wScale = s;
+      e.obj.position.copy(e.wPos); e.obj.quaternion.copy(L.quat);
+      var pop = now - e.hitAt < 120 ? 1.12 : 1;
+      e.obj.scale.setScalar(s * pop);
+      e.obj.visible = true;
+    }
+
+    function hurt(e, dmg, card, now) {
+      if (e.dead) return;
+      if (card.fx === 'holy' && e.kind === 'boss') dmg *= 2;
+      if (e.shredUntil > now) dmg *= 1.25;
+      e.hp -= dmg; e.hitAt = now;
+      if (card.fx === 'fire') e.burn = { dps: dmg * 0.3, until: now + 3000 };
+      else if (card.fx === 'frost') e.slowUntil = now + 2500;
+      else if (card.fx === 'poison') { e.poison.push({ dps: dmg * 0.2, until: now + 4000 }); if (e.poison.length > 5) e.poison.shift(); }
+      else if (card.fx === 'shadow') e.shredUntil = now + 4000;
+      if (e.hp <= 0) killFoe(e, now);
+    }
+    // Called by attack() when a tower's sword, arrow, orb, breath or boulder lands on an enemy.
+    function siegeHit(att, e, heavy) {
+      var card = cardFor(att.id), T = S_TOWER[card.type], now = performance.now();
+      var dmg = statsFor(att.id).atk * S_LV_MULT[towerLevel(att)];
+      var at = e.wPos.clone();
+      hurt(e, dmg, card, now);
+      if (T.splash) SIEGE.enemies.forEach(function (o) {
+        if (o !== e && !o.dead && o.wPos.distanceTo(at) <= T.splash * att.wScale) hurt(o, dmg * T.splashMul, card, now);
+      });
+      if (card.fx === 'storm') {
+        SIEGE.enemies.filter(function (o) { return o !== e && !o.dead && o.wPos.distanceTo(at) <= 1.8 * att.wScale; })
+          .sort(function (a, b) { return a.wPos.distanceTo(at) - b.wPos.distanceTo(at); }).slice(0, 2)
+          .forEach(function (o) {
+            for (var i = 1; i <= 6; i++) emit(true, at.clone().lerp(o.wPos, i / 6).addScaledVector(o.wUp, 0.25 * o.wScale), ZERO, 0.25, 0.035, '#ffffff', '#7fc8ff');
+            hurt(o, dmg * 0.6, card, now);
+          });
+      }
+      if (heavy && !e.dead) floatText(targetPoint(e, 1.4, new V3()), e.wUp, String(Math.round(dmg)), '#ffd8a8', 0.45);
+    }
+    function killFoe(e, now) {
+      e.dead = true;
+      var bounty = e.F.bounty + Math.floor(SIEGE.wave / 3);
+      SIEGE.gold += bounty; SIEGE.kills++;
+      var pos = targetPoint(e, 0.6, new V3());
+      floatText(pos, e.wUp, '+' + bounty, '#ffd35a', e.kind === 'boss' ? 0.9 : 0.5);
+      burst(pos, e.wUp, e.kind === 'boss' ? 40 : 14, 1.2, '#d8cdbb', '#4a3f33', false, 0.6, 0.035 * SIEGE.lane.scale, 1.5);
+      if (e.kind === 'boss') { flash(pos, '#ffb830', 1.2, 500); toast('🏆 The Warlord falls! +' + bounty + ' gold', 2600); }
+      e.model.bar.visible = false;
+      var side = SIEGE.lane.side.clone(), q0 = null;
+      addTask(0, 600, function (p) {
+        if (!q0) q0 = e.obj.quaternion.clone();
+        e.obj.quaternion.copy(q0).premultiply(new THREE.Quaternion().setFromAxisAngle(side, 1.4 * easeInOut(Math.min(1, p * 1.6))));
+        e.obj.position.addScaledVector(e.wUp, -0.002 * SIEGE.lane.scale * p);
+        if (p >= 1) removeFoe(e);
+      });
+    }
+    function removeFoe(e) {
+      if (e.obj.parent) e.obj.parent.remove(e.obj);
+      var i = SIEGE.enemies.indexOf(e); if (i >= 0) SIEGE.enemies.splice(i, 1);
+    }
+    function leak(e, now) {
+      e.dead = true;
+      var n = e.F.lives, k = SIEGE.keep;
+      SIEGE.lives = Math.max(0, SIEGE.lives - n);
+      var pos = SIEGE.lane.keepPos.clone().addScaledVector(SIEGE.lane.up, 0.5 * SIEGE.lane.scale);
+      flash(pos, '#ff3b2f', 0.9 * SIEGE.lane.scale, 450);
+      burst(pos, SIEGE.lane.up, 18, 1.4, '#ff8a6a', '#5a0a0a', true, 0.5, 0.04, 0.5);
+      floatText(pos, SIEGE.lane.up, '-' + n + ' ♥', '#ff6a5a', 0.6);
+      if (k) k.levelPulse = now;
+      removeFoe(e);
+      if (SIEGE.lives <= 0) siegeLost();
+      hudCache = ''; updateHud();
+    }
+    function siegeLost() {
+      SIEGE.phase = 'lost';
+      SIEGE.best = Math.max(SIEGE.best, SIEGE.wave);
+      SIEGE.queue = [];
+      SIEGE.enemies.slice().forEach(function (e) { burst(e.wPos, e.wUp, 8, 1, '#e7a6ff', '#5a1a8a', true, 0.5, 0.03, 0); removeFoe(e); });
+      toast('🏚 The keep has fallen on wave ' + SIEGE.wave + '. Best: wave ' + SIEGE.best, 4500);
+    }
+    function waveCleared(now) {
+      var bonus = 10 + 3 * SIEGE.wave;
+      SIEGE.gold += bonus; SIEGE.phase = 'between'; SIEGE.nextAt = now + S_BREAK;
+      SIEGE.best = Math.max(SIEGE.best, SIEGE.wave);
+      toast('✅ Wave ' + SIEGE.wave + ' cleared! +' + bonus + ' gold. Upgrade your towers', 3200);
+      hudCache = ''; updateHud();
+    }
+
+    // ---------------- Towers ----------------
+    function towersFire(now) {
+      state.records.forEach(function (rec) {
+        if (!rec._vis || rec.dead || rec.busy || !rec.model || siegeRole(rec.id)) return;
+        if (now < (rec.siegeReady || 0)) return;
+        var T = S_TOWER[cardFor(rec.id).type], rng = towerRange(rec), best = null;
+        SIEGE.enemies.forEach(function (e) {
+          if (e.dead || !e.obj.visible) return;
+          var d = rec.wPos.distanceTo(e.wPos) / rec.wScale;
+          if (d <= rng && d >= (T.min || 0) && (!best || e.t > best.t)) best = e;   // the one closest to the keep
+        });
+        if (best) {
+          rec.siegeReady = now + T.cool / (1 + 0.1 * (towerLevel(rec) - 1));
+          attack(rec, best);
+        }
+      });
+    }
+    var RANGE_GEO = {};
+    function updateRangeRing(rec, now) {
+      var show = SIEGE.on && rec._vis && !rec.dead && !siegeRole(rec.id) && /ready|wave|between/.test(SIEGE.phase);
+      if (!show) { if (rec.rangeRing) rec.rangeRing.visible = false; if (rec.lvlSprite) rec.lvlSprite.visible = false; return; }
+      var r = Math.round(towerRange(rec) * 10) / 10;
+      if (!RANGE_GEO[r]) RANGE_GEO[r] = new THREE.RingGeometry(r - 0.05, r, 72);
+      if (!rec.rangeRing) {
+        rec.rangeRing = new THREE.Mesh(RANGE_GEO[r], addMat(new THREE.Color(cardFor(rec.id).color || TYPES[cardFor(rec.id).type].color), 0.3));
+        rec.rangeRing.rotation.x = -Math.PI / 2; rec.rangeRing.position.y = 0.025;
+        rec.holoEl.object3D.add(rec.rangeRing);
+      }
+      rec.rangeRing.geometry = RANGE_GEO[r];
+      rec.rangeRing.material.color.set(TYPES[cardFor(rec.id).type].color);
+      var focus = now - (rec.ringFocus || -1e9) < 3000;   // bright for 3 s after you tap the tower
+      rec.rangeRing.material.opacity = focus ? 0.55 + 0.15 * Math.sin(now / 120) : SIEGE.phase === 'wave' ? 0 : 0.16;
+      rec.rangeRing.visible = true;
+      var lv = towerLevel(rec);
+      if (lv > 1) {
+        if (!rec.lvlSprite || rec.lvlSprite.userData.lv !== lv) {
+          if (rec.lvlSprite) { rec.holoEl.object3D.remove(rec.lvlSprite); rec.lvlSprite.material.map.dispose(); rec.lvlSprite.material.dispose(); }
+          var cv = document.createElement('canvas'); cv.width = 256; cv.height = 96;
+          var c = cv.getContext('2d'); c.font = '900 70px ' + SERIF; c.textAlign = 'center'; c.textBaseline = 'middle';
+          var txt = new Array(lv).join('★');
+          c.lineWidth = 10; c.strokeStyle = '#2a1806'; c.strokeText(txt, 128, 50); c.fillStyle = '#ffd35a'; c.fillText(txt, 128, 50);
+          var tex = new THREE.CanvasTexture(cv); if ('colorSpace' in tex) tex.colorSpace = THREE.SRGBColorSpace;
+          rec.lvlSprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, toneMapped: false }));
+          rec.lvlSprite.scale.set(0.8, 0.3, 1); rec.lvlSprite.position.y = 1.75; rec.lvlSprite.userData.lv = lv;
+          rec.holoEl.object3D.add(rec.lvlSprite);
+        }
+        rec.lvlSprite.visible = true;
+      } else if (rec.lvlSprite) rec.lvlSprite.visible = false;
+    }
+
+    // ---------------- Per frame ----------------
+    function siegeFrame(now, dt) {
+      if (!SIEGE.on) return;
+      updateLane();
+      var L = SIEGE.lane, playing = /ready|wave|between|lost/.test(SIEGE.phase);
+      if (SIEGE.gate && SIEGE.keep) { SIEGE.gate.faceTarget = SIEGE.keep; SIEGE.keep.faceTarget = SIEGE.gate; }
+      state.records.forEach(function (rec) { updateRangeRing(rec, now); });
+      if (!playing || !L.ok) {
+        if (road) road.visible = false;
+        SIEGE.enemies.forEach(function (e) { e.obj.visible = false; });
+        if (SIEGE.phase === 'between') SIEGE.nextAt += dt * 1000;   // the countdown waits too
+        return;
+      }
+      placeRoad(now);
+      if (SIEGE.phase === 'between' && now >= SIEGE.nextAt) startWave();
+      if (SIEGE.phase === 'wave') {
+        SIEGE.spawnT += dt * 1000;
+        while (SIEGE.queue.length && SIEGE.spawnT >= SIEGE.queue[0].at) spawnFoe(SIEGE.queue.shift());
+      }
+      SIEGE.enemies.slice().forEach(function (e) {
+        if (e.dead) return;
+        var slow = e.slowUntil > now ? 0.5 : 1;
+        e.t += e.F.speed * slow * dt * L.scale / L.len;
+        e.ph += dt * e.F.speed * slow * 14;
+        e.model.walk(e.ph);
+        var dot = 0;
+        if (e.burn && e.burn.until > now) { dot += e.burn.dps; if (Math.random() < 0.3) emit(true, targetPoint(e, 0.7, new V3()), e.wUp.clone().multiplyScalar(0.3 * L.scale), 0.4, 0.03 * L.scale, '#ffd36a', '#ff4a1a'); }
+        e.poison = e.poison.filter(function (p) { return p.until > now; });
+        e.poison.forEach(function (p) { dot += p.dps; });
+        if (e.poison.length && Math.random() < 0.2) emit(true, targetPoint(e, 0.7, new V3()), e.wUp.clone().multiplyScalar(0.2 * L.scale), 0.5, 0.03 * L.scale, '#b6ff6a', '#2f7a1a');
+        if (slow < 1 && Math.random() < 0.2) emit(true, targetPoint(e, 0.4, new V3()), ZERO, 0.4, 0.03 * L.scale, '#e8fbff', '#6fc8ff');
+        if (dot) { e.hp -= dot * dt; if (e.hp <= 0) { killFoe(e, now); return; } }
+        placeFoe(e, now);
+        e.model.bar.visible = e.hp < e.maxHp;
+        e.model.fg.scale.x = 0.58 * Math.max(0, e.hp / e.maxHp);
+        if (e.t >= 1) leak(e, now);
+      });
+      if (SIEGE.phase === 'wave') {
+        towersFire(now);
+        if (!SIEGE.queue.length && !SIEGE.enemies.some(function (e) { return !e.dead; })) waveCleared(now);
+      }
+    }
+
+    // ---------------- Player actions ----------------
+    function setRoleModel(rec, role) {
+      if (rec.model) rec.holoEl.object3D.remove(rec.model.root);
+      rec.model = role === 'gate' ? buildGate() : buildKeep();
+      rec.model.type = role;
+      rec.holoEl.object3D.add(rec.model.root);
+      rec.popStart = performance.now();
+      rec.texKey = null; ensureTexture(rec);
+      burst(targetPoint(rec, 0.5, new V3()), rec.wUp, 30, 1.4, role === 'gate' ? '#e7a6ff' : '#9cc4ff', role === 'gate' ? '#5a1a8a' : '#2f5ea8', true, 0.7, 0.04, -0.3);
+    }
+    function siegeTap(rec) {
+      var now = performance.now();
+      if (SIEGE.phase === 'pickGate') {
+        SIEGE.gate = rec; setRoleModel(rec, 'gate'); SIEGE.phase = 'pickKeep';
+        toast('Gate set. Now tap the card that will be YOUR KEEP', 3000);
+      } else if (SIEGE.phase === 'pickKeep') {
+        if (rec === SIEGE.gate) { toast('That is the gate. Pick a different card for your keep'); return; }
+        SIEGE.keep = rec; setRoleModel(rec, 'keep'); SIEGE.phase = 'ready';
+        toast('Road built! Put tower cards near the road, then tap ▶ Start wave 1', 4000);
+      } else if (siegeRole(rec.id)) {
+        toast(siegeRole(rec.id) === 'gate' ? 'The Enemy Gate: enemies march from here to your keep' : 'Your Keep: ♥ ' + SIEGE.lives + ' lives left');
+      } else if (rec.dead) {
+        toast(cardFor(rec.id).name + ' is out of this siege');
+      } else if ((rec.ringFocus = now) && false) {
+      } else {
+        var lv = towerLevel(rec), name = cardFor(rec.id).name;
+        if (lv >= S_MAX_LV) toast(name + ' is at max level ★★★');
+        else if (SIEGE.gold < S_UP_COST[lv + 1]) toast('Upgrade ' + name + ' to LV ' + (lv + 1) + ': needs 🪙 ' + S_UP_COST[lv + 1] + ' (you have ' + SIEGE.gold + ')');
+        else {
+          SIEGE.gold -= S_UP_COST[lv + 1]; SIEGE.levels[rec.id] = lv + 1;
+          rec.levelPulse = now;
+          var p = targetPoint(rec, 0.8, new V3());
+          burst(p, rec.wUp, 28, 1.5, '#fff6c8', '#ffb830', true, 0.7, 0.04, -0.5);
+          floatText(p, rec.wUp, 'LV ' + (lv + 1), '#ffd35a', 0.7);
+          toast(name + ' upgraded to LV ' + (lv + 1) + ': ×' + S_LV_MULT[lv + 1] + ' damage, more range, faster');
+        }
+      }
+      hudCache = ''; updateHud();
+    }
+    function siegeInfo(rec) {
+      var role = siegeRole(rec.id);
+      if (role === 'gate') return 'Enemy Gate · wave ' + SIEGE.wave + ' · enemies march from here';
+      if (role === 'keep') return 'Your Keep · ♥ ' + SIEGE.lives + ' lives · 🪙 ' + SIEGE.gold;
+      var c = cardFor(rec.id), T = S_TOWER[c.type], lv = towerLevel(rec);
+      return c.name + ' · ' + TYPES[c.type].label + ' tower LV ' + lv + ' · damage ' + Math.round(statsFor(rec.id).atk * S_LV_MULT[lv]) +
+        ' · range ' + towerRange(rec).toFixed(1) + ' cards' + (T.min ? ' (not closer than ' + T.min + ')' : '') + ' · ' + T.note +
+        (S_ELEMENT[c.fx] ? ' · ' + c.fx + ': ' + S_ELEMENT[c.fx] : '') +
+        (lv < S_MAX_LV ? ' · upgrade 🪙 ' + S_UP_COST[lv + 1] : ' · max level');
+    }
+    function siegeStatus() {
+      var left = SIEGE.queue.length + SIEGE.enemies.filter(function (e) { return !e.dead; }).length;
+      switch (SIEGE.phase) {
+        case 'pickGate': return '🏰 Siege setup 1/2: tap the card that will be the ENEMY GATE';
+        case 'pickKeep': return '🏰 Siege setup 2/2: tap the card that will be YOUR KEEP';
+        case 'ready': return SIEGE.lane.ok ? 'Put tower cards near the road (rings show their range), then tap ▶ Start wave 1' : 'Show the Gate and Keep cards to build the road';
+        case 'wave': return SIEGE.lane.ok ? 'Wave ' + SIEGE.wave + ': ' + left + (left === 1 ? ' enemy' : ' enemies') + ' left · tap a tower to upgrade it' : '⏸ Paused: show the Gate or Keep card';
+        case 'between': return 'Wave ' + SIEGE.wave + ' cleared · next wave in ' + Math.max(0, Math.ceil((SIEGE.nextAt - performance.now()) / 1000)) + ' s · tap towers to upgrade';
+        case 'lost': return 'The keep has fallen on wave ' + SIEGE.wave + '. Tap ▶ New siege to try again';
+      }
+      return '';
+    }
+    function siegePower() { return '🏰 Wave ' + SIEGE.wave + ' · ♥ ' + SIEGE.lives + ' · 🪙 ' + SIEGE.gold + (SIEGE.best ? ' · best ' + SIEGE.best : ''); }
+    function siegeWaveButton() {
+      if (!SIEGE.on) return null;
+      if (SIEGE.phase === 'ready') return '▶ Start wave 1';
+      if (SIEGE.phase === 'between') return '▶ Call early (+' + (5 + SIEGE.wave) + ' 🪙)';
+      if (SIEGE.phase === 'lost') return '▶ New siege';
+      return null;
+    }
+    function siegeWavePress() {
+      if (SIEGE.phase === 'ready') startWave();
+      else if (SIEGE.phase === 'between') { SIEGE.gold += 5 + SIEGE.wave; startWave(); }   // Call Early bonus
+      else if (SIEGE.phase === 'lost') { siegeReset(); SIEGE.phase = 'ready'; toast('New siege: ♥ ' + S_LIVES + ', 🪙 ' + S_GOLD + '. Tap ▶ when ready'); }
+      hudCache = ''; updateHud();
+    }
+    function siegeReset() {
+      SIEGE.enemies.slice().forEach(removeFoe);
+      SIEGE.queue = []; SIEGE.wave = 0; SIEGE.lives = S_LIVES; SIEGE.gold = S_GOLD; SIEGE.levels = {}; SIEGE.kills = 0;
+      state.records.forEach(function (rec) { resetCombat(rec); rec.siegeReady = 0; });
+    }
+    function setSiege(on) {
+      if (on === SIEGE.on) return;
+      var pill = $('btnSiege');
+      if (pill) { pill.textContent = '🏰 Siege: ' + (on ? 'ON' : 'OFF'); pill.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+      state.selected = null;
+      if (on) {
+        SIEGE.on = true; SIEGE.phase = 'pickGate'; SIEGE.gate = SIEGE.keep = null; SIEGE.gateInKeep = SIEGE.keepInGate = null;
+        siegeReset();
+        state.records.forEach(function (rec) { rec.texKey = null; });
+        toast('🏰 Siege mode! Tap the card that will be the ENEMY GATE', 4000);
+      } else {
+        siegeReset();
+        var roles = [SIEGE.gate, SIEGE.keep];
+        SIEGE.on = false; SIEGE.phase = 'off'; SIEGE.gate = SIEGE.keep = null;
+        roles.forEach(function (rec) { if (rec) { rec.faceTarget = null; attachModel(rec, true); } });
+        state.records.forEach(function (rec) { rec.texKey = null; updateRangeRing(rec, 0); if (rec._vis) ensureTexture(rec); });
+        if (road) road.visible = false;
+        toast('⚔ Duel mode');
+      }
+      hudCache = ''; updateHud();
+    }
+    // After Shuffle & Rebind: new identities, so tower levels reset and the gate and keep keep their roles.
+    function siegeAfterShuffle() {
+      if (!SIEGE.on) return;
+      SIEGE.levels = {};
+      [['gate', SIEGE.gate], ['keep', SIEGE.keep]].forEach(function (r) { if (r[1]) setRoleModel(r[1], r[0]); });
+    }
+
     AFRAME.registerComponent('aether-game', {
       init: function () {
         var scene = this.el;
@@ -2083,6 +2670,10 @@
           toast(window.AETHER_FAR ? 'Switching to normal range…' : 'Switching to far range (sharper camera, more work for the phone)…');
           setTimeout(function () { location.reload(); }, 600);
         });
+        $('btnSiege').addEventListener('click', function () {
+          setSiege(!SIEGE.on);
+        });
+        $('btnWave').addEventListener('click', siegeWavePress);
         $('btnTouch').addEventListener('click', function () {
           var mode = PAPER_MODES[(PAPER_MODES.indexOf(paperMode()) + 1) % PAPER_MODES.length];
           if (mode === 'hand' && HAND.status === 'failed') mode = 'buttons';
@@ -2123,6 +2714,7 @@
         if (!this.ready) return;
         var now = performance.now(), t = time / 1000;
         runTasks(now);
+        siegeFrame(now, Math.min(0.05, (dt || 16) / 1000));
         state.records.forEach(function (rec) { if (rec.obj.visible) applyRoot(rec, now, t); });
         updateBeams(t);
         updateParticles(Math.min(0.05, (dt || 16) / 1000));
@@ -2217,6 +2809,7 @@
       state: state, shuffleDeck: shuffleDeck, levelUp: levelUp, cardFor: cardFor, statsFor: statsFor,
       attack: function (a, b) { var ra = recOf(a), rb = recOf(b); var r = canAttack(ra, rb); if (r.ok) attack(ra, rb); return r; },
       touch: TOUCH, btn: BTN, hand: HAND,
+      siege: { state: SIEGE, set: setSiege, tap: function (id) { siegeTap(recOf(id)); }, wave: siegeWavePress },
       btnScreen: function (id, k) { var rec = recOf(id); return buttonScreen(rec, rec.btns[k], sceneCanvasRect(), { x: 0, y: 0 }); },
       btnVideo: function (id, k) {
         var rec = recOf(id), rect = sceneCanvasRect(), v = arVideo(), vr = v.getBoundingClientRect();

@@ -61,6 +61,26 @@ Damage equals the attacker's ATK. Heroes gain +1 ATK and +2 HP per level.
 - **Shuffle & Rebind Deck:** randomly reassigns all 24 card identities across marker IDs. Every card currently on the table is guaranteed to get a new identity, along with a new texture and model. Shuffling also starts a new battle: all damage is cleared.
 - **Hero Level-Up:** raises the hero level (LV 1 to LV 6, then back to 1). Each level adds +1 ATK and +2 HP, redraws the hero card faces live, and scales hero models by 12%.
 
+## 🏰 Siege mode (tabletop tower defense)
+Siege Line's core loop, played with the paper cards. Tap **🏰 Siege** under the status line:
+1. **Setup:** tap the card that will be the **Enemy Gate** (it becomes a portal), then the card that will be **Your Keep** (it becomes a castle). A road appears between them. Lay them a few card-lengths apart.
+2. **Place towers:** every other card is a tower with its unit's own attack. Coloured rings show each tower's range. Slide the paper cards next to the road.
+3. **▶ Start wave:** grunts, wolves and shielded brutes march to the keep, and a horned **Warlord** boss comes every 5th wave. Towers fire automatically. Each enemy that reaches the keep costs lives (♥ 20). Waves never end; the HUD shows your best wave.
+4. **Gold:** kills and cleared waves pay gold. Tap a tower (or point at its gold circle) to upgrade it to LV 4: more damage, range and speed. **▶ Call early** starts the next wave sooner for bonus gold.
+
+| Tower | Range (card widths) | Notes |
+|---|---|---|
+| Knight | 2.0 | lunges with the sword at enemies close to it |
+| Archer | 4.2 | arrow, single target |
+| Mage | 3.6 | orb, applies its element |
+| Dragon | 3.0 | breath splashes nearby enemies |
+| Catapult | 1.4 – 5.5 | boulder with splash, cannot hit close enemies |
+| Guard tower | 4.6 | 3-arrow volley |
+
+Elements come from each card: fire burns, frost slows, poison stacks, storm chains to 2 more enemies, shadow weakens (+25% damage taken), holy deals double damage to bosses. Synergy (+2 ATK for touching cards) and Hero Level-Up also boost towers.
+
+The road runs straight between the two cards' positions, because card positions are tracked much more accurately than card tilts. Either card alone keeps the road in place: the other card's last position is remembered relative to it. If both are out of view, the siege pauses.
+
 ## Technical notes
 - **Marker geometry:** AR.js defaults to `patternRatio: 0.5` (set explicitly in `index.html`). The printed black border is therefore 25% of the marker width on each side, and the 4×4 grid fills the middle 50%. The marker is 1/1.75 of the card width, so the `1.75 × 2.45` AR plane exactly covers the physical card.
 - **BCH codes:** `deck.js` encodes IDs with the real ARToolKit `AR_MATRIX_CODE_4x4_BCH_13_9_3` scheme rather than ArUco. That scheme is a BCH(15,11) code shortened to 13 bits with generator x⁴+x+1. The top-left and bottom-left corners are black, the bottom-right corner is white, and the other 13 cells are read row by row. The encoder was checked against the decoder logic in ARToolKit5's `arPattGetID.c` for all 512 IDs in all 4 rotations.
